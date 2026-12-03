@@ -29,11 +29,18 @@ Watchtower challenge set is known.
 
 ## Build and inspect
 
-Run from the repository root:
+Run from the repository root. Set `BITCOIN_NETWORK` to the network used by the
+Header-chain guest. Build the Commit-chain binary first so its ProgramId can be
+pinned in the Watchtower and Operator guests.
 
 ```bash
-cargo build -r -p header-chain-proof -p commit-chain-proof -p state-chain-proof \
-  -p watchtower-proof -p operator-proof
+source ~/.zkm-toolchain/env
+export BITCOIN_NETWORK=testnet4 ZKM_IMM_WRAP_VK=1
+cargo build -r --locked -p commit-chain-proof
+export BITVM_COMPRESSED_COMMIT_PROGRAM_ID="$(RUST_LOG=off ZKM_PROVER=cpu \
+  target/release/commit-chain-proof --print-program-id)"
+cargo build -r --locked -p header-chain-proof -p state-chain-proof \
+  -p watchtower-proof -p operator-proof -p proof-builder-rpc
 cargo run -r -p operator-proof --bin operator-proof -- --help
 ```
 
@@ -42,6 +49,21 @@ For continuous proof generation and task recovery, use the
 scenarios, use the [end-to-end suite](../localnet/e2e/README.md).
 
 ## Proof compatibility
+
+Header, Commit, State, and Watchtower publish Ziren Compressed proofs in the
+main `.bin` file. Keep the `.vk.bin` core verifying key with the existing
+`.vk_hash.bin`, `.zkm_version.bin`, and `.public_inputs.bin` sidecars. Chain
+proofs use Ziren's deferred proof verification inside the guests. Legacy
+Groth16 chain proofs remain readable where the ProgramId rules permit them.
+
+The Watchtower proof builder service also writes a `.groth16.bin` wrap for the
+existing Bitcoin challenge API. The Watchtower CLI writes the compressed
+artifact. The Operator's final proof remains Groth16.
+
+The Commit chain requires a genesis replay when its ProgramId changes. The
+publisher must authorize the new ProgramIds and commit the corresponding
+Header and State history and checkpoint roots. `BITVM_COMPRESSED_COMMIT_PROGRAM_ID`
+must come from the Commit guest packaged with the deployment.
 
 Program changes and proof-system upgrades can change verification keys. Nodes
 and proof workers must agree on the programs, network, and verification keys

@@ -24,7 +24,7 @@ use zkm_primitives::io::ZKMPublicValues;
 use bitcoin::{Transaction, secp256k1::XOnlyPublicKey};
 pub use guest_executor::io::EthClientExecutorInput;
 use serde::{Deserialize, Serialize};
-use verifier::verify_groth16_proof;
+use verifier::{verify_chain_proof, verify_groth16_proof};
 
 pub const GRAPH_ID_SIZE: usize = 16;
 pub const PROOF_SIZE: usize = 260;
@@ -40,6 +40,20 @@ pub const ROOT_COMMIT_PROGRAM_ID: verifier::ProgramId = [
     248, 154, 227, 184, 93, 216, 90, 0, 108, 106, 113, 190, 62, 19, 110, 183, 228, 22, 237, 180,
     163, 226, 216, 185, 143, 78, 151, 109, 4, 161, 204, 164,
 ];
+#[allow(clippy::option_env_unwrap)]
+/// Selects the trusted Commit-chain program for the proof format. The compressed program's
+/// ID is pinned in the guest ELF at build time, independently of the supplied proof.
+fn root_commit_program_id(proof: &[u8]) -> verifier::ProgramId {
+    if proof.is_empty() {
+        let id = option_env!("BITVM_COMPRESSED_COMMIT_PROGRAM_ID")
+            .expect("BITVM_COMPRESSED_COMMIT_PROGRAM_ID was not set at guest build time");
+        let mut program_id = [0; 32];
+        hex::decode_to_slice(id, &mut program_id).expect("invalid compressed Commit ProgramId");
+        program_id
+    } else {
+        ROOT_COMMIT_PROGRAM_ID
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchtowerPublicOutputs {
@@ -233,7 +247,7 @@ pub fn watch_longest_chain(
     //   * Check both latest_sequencer_commit_txid and genesis_sequencer_commit_txid are in all_sequencer_commit_txids (which is a private input)
     //   * Check latest_sequencer_commit_txid is derived from genesis_sequencer_commit_txid
     // verify the commit chain proof
-    let commit_program_id = verify_groth16_proof(
+    let commit_program_id = verify_chain_proof(
         &commit_chain.zkm_proof,
         &commit_chain.zkm_public_values,
         &commit_chain.zkm_vk_hash,
@@ -250,7 +264,7 @@ pub fn watch_longest_chain(
 
     println!("header chain: applying: {}", header_chain.block_headers.len());
     // verify header_chain is valid
-    let header_program_id = verify_groth16_proof(
+    let header_program_id = verify_chain_proof(
         &header_chain.zkm_proof,
         &header_chain.zkm_public_values,
         &header_chain.zkm_vk_hash,
@@ -269,7 +283,7 @@ pub fn watch_longest_chain(
         .verify(&btc_header_chain_output.chain_state.block_hashes_mmr)
         .expect("sequencer commitment SPV verification failed");
 
-    let state_program_id = verify_groth16_proof(
+    let state_program_id = verify_chain_proof(
         &state_chain.zkm_proof,
         &state_chain.zkm_public_values,
         &state_chain.zkm_vk_hash,
@@ -297,7 +311,7 @@ pub fn watch_longest_chain(
             header_program_id,
             state_program_id,
             commit_program_id,
-            ROOT_COMMIT_PROGRAM_ID,
+            root_commit_program_id(&commit_chain.zkm_proof),
             sequencer_set_hash,
         );
     } else {
@@ -398,7 +412,7 @@ pub fn propose_longest_chain(
 ) -> ([u8; 32], [u8; 32], [u8; 32]) {
     // verify operator_latest_sequencer_commit_txid is valid, and on operator head chain
     //   * Check operator_latest_sequencer_commit_txid is derived from genesis_sequencer_commit_txid
-    let commit_program_id = verify_groth16_proof(
+    let commit_program_id = verify_chain_proof(
         &commit_chain.zkm_proof,
         &commit_chain.zkm_public_values,
         &commit_chain.zkm_vk_hash,
@@ -417,7 +431,7 @@ pub fn propose_longest_chain(
 
     // https://github.com/KSlashh/BitVM/blob/v2/goat/src/transactions/watchtower_challenge.rs#L128
     // verify operator_header_chain is valid
-    let header_program_id = verify_groth16_proof(
+    let header_program_id = verify_chain_proof(
         &operator_header_chain.zkm_proof,
         &operator_header_chain.zkm_public_values,
         &operator_header_chain.zkm_vk_hash,
@@ -438,7 +452,7 @@ pub fn propose_longest_chain(
         .expect("sequencer commitment SPV verification failed");
 
     println!("verify el block");
-    let state_program_id = verify_groth16_proof(
+    let state_program_id = verify_chain_proof(
         &state_chain.zkm_proof,
         &state_chain.zkm_public_values,
         &state_chain.zkm_vk_hash,
@@ -467,7 +481,7 @@ pub fn propose_longest_chain(
                 header_program_id,
                 state_program_id,
                 commit_program_id,
-                ROOT_COMMIT_PROGRAM_ID,
+                root_commit_program_id(&commit_chain.zkm_proof),
                 sequencer_set_hash,
             )
         } else {

@@ -35,7 +35,7 @@ pub fn header_chain_circuit(input: HeaderChainCircuitInput) -> BlockHeaderCircui
         }
         HeaderChainPrevProofType::PrevProof => {
             println!("verify header chain of prev proof");
-            let previous_program_id = verifier::verify_groth16_proof(
+            let previous_program_id = verifier::verify_chain_proof(
                 &input.zkm_proof,
                 &input.zkm_public_values,
                 &input.zkm_vk_hash,

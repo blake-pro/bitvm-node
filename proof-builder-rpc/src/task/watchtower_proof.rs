@@ -35,7 +35,7 @@ pub(crate) fn spawn_watchtower_proof_task(
             }
         }
 
-        let builder = runtime.builder(WatchtowerProofBuilder::with_client).await?;
+        let builder = runtime.builder(WatchtowerProofBuilder::for_challenge).await?;
         // Consecutive failed attempts per task, reset when a task finishes.
         let mut attempts = HashMap::new();
         // The last task handed out; the next fetch starts after it.
