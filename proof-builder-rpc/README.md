@@ -7,11 +7,12 @@ produces Operator and Watchtower proofs on demand. See the
 
 ## Build and inspect
 
-Run from the repository root:
+Use the [circuit build steps](../circuits/README.md#build-and-inspect) to pin the
+deployment's Compressed Commit ProgramId in the Watchtower and Operator guests.
+Inspect the resulting binary from the repository root:
 
 ```bash
-cargo build -r -p proof-builder-rpc
-cargo run -r -p proof-builder-rpc -- --help
+target/release/proof-builder-rpc --help
 ```
 
 ## Authorization

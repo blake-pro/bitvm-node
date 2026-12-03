@@ -118,6 +118,55 @@ pub fn verify_groth16_proof(
     program_id_with_part_vk(&zkm_vk_hash, part_stark_vk)
 }
 
+/// Verifies a chain proof. An empty `proof` selects the next compressed proof in the guest's
+/// deferred proof stream. Legacy Groth16 proofs carry their own bytes.
+pub fn verify_chain_proof(
+    proof: &[u8],
+    public_values: &[u8],
+    vk_hash: &[u8],
+    version: &str,
+) -> Result<ProgramId, String> {
+    if !proof.is_empty() {
+        return verify_groth16_proof(proof, public_values, vk_hash, version);
+    }
+
+    #[cfg(target_os = "zkvm")]
+    {
+        let vk_hash_str = std::str::from_utf8(vk_hash).map_err(|e| e.to_string())?;
+        let packed = decode_zkm_vkey_hash(vk_hash_str).map_err(|e| format!("{e:?}"))?;
+        let vk_words = unpack_vk_hash(packed)?;
+        let id = program_id(vk_hash, version)?;
+        #[cfg(feature = "imm-wrap-vk")]
+        let digest = *blake3::hash(public_values).as_bytes();
+        #[cfg(not(feature = "imm-wrap-vk"))]
+        let digest = Sha256::digest(public_values).into();
+
+        zkm_zkvm::lib::verify::verify_zkm_proof(&vk_words, &digest);
+        Ok(id)
+    }
+    #[cfg(not(target_os = "zkvm"))]
+    Err("deferred chain proofs can only be verified in the Ziren guest".into())
+}
+
+/// Reverses Ziren's BN254 encoding of eight 31-bit KoalaBear digest words.
+#[cfg(any(target_os = "zkvm", test))]
+fn unpack_vk_hash(packed: [u8; 32]) -> Result<[u32; 8], String> {
+    if packed[0] != 0 {
+        return Err("non-canonical compressed proof VK hash".into());
+    }
+    let mut words = [0u32; 8];
+    for (i, word) in words.iter_mut().enumerate() {
+        let start = i * 31;
+        for bit in start..start + 31 {
+            *word = (*word << 1) | u32::from((packed[1 + bit / 8] >> (7 - bit % 8)) & 1);
+        }
+        if *word >= 0x7f00_0001 {
+            return Err("non-canonical KoalaBear VK digest word".into());
+        }
+    }
+    Ok(words)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,6 +199,16 @@ mod tests {
     fn unknown_ziren_version_is_an_error() {
         assert!(program_id(b"0x00", "v0.0.0-unknown").is_err());
         assert!(verify_groth16_proof(&[], &[], b"0x00", "v0.0.0-unknown").is_err());
+    }
+
+    #[test]
+    fn unpacks_vk_digest_words_in_ziren_order() {
+        let mut packed = [0; 32];
+        packed[4] = 2;
+        packed[31] = 3;
+        assert_eq!(unpack_vk_hash(packed).unwrap(), [1, 0, 0, 0, 0, 0, 0, 3]);
+        packed[0] = 1;
+        assert!(unpack_vk_hash(packed).is_err());
     }
 
     #[test]

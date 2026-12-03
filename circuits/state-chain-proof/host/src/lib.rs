@@ -32,8 +32,6 @@ static ELF_ID: OnceLock<String> = OnceLock::new();
 /// A program that aggregates the proofs of the simple program.
 pub const STATE_CHAIN: &[u8] = include_elf!("state-chain-guest");
 
-use std::fs;
-
 use clap::Parser;
 
 /// The arguments for the cli.
@@ -425,45 +423,29 @@ impl ProofBuilder for StateChainProofBuilder {
             anyhow::bail!("Invalid state chain inputs");
         };
 
-        let prev_receipt = if *init_input {
-            None
+        let mut stdin = ZKMStdin::new();
+        let (prev_proof, zkm_proof, zkm_public_values, zkm_vk_hash, zkm_version) = if *init_input {
+            (
+                StateChainPrevProofType::GenesisBlock,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                ZKM_CIRCUIT_VERSION.into(),
+            )
         } else {
-            let public_inputs = fs::read(format!("{}.public_inputs.bin", input_proof))
-                .context("Read public input")?;
-            Some(public_inputs)
+            let proof =
+                proof_builder::chain_proof::ChainProof::read_for_guest(input_proof, &mut stdin)?;
+            let prev_proof = classify_state_chain_output(&proof.zkm_public_values)
+                .map_err(anyhow::Error::msg)?;
+            (
+                prev_proof,
+                proof.zkm_proof,
+                proof.zkm_public_values,
+                proof.zkm_vk_hash,
+                proof.zkm_version,
+            )
         };
-
         let self_program_id = self.program_id()?;
-        let (prev_proof, zkm_proof, zkm_public_values, zkm_vk_hash, zkm_version) =
-            match prev_receipt.clone() {
-                Some(public_inputs) => {
-                    let proof_bytes =
-                        fs::read(input_proof).context("Failed to read input proof file")?;
-                    let zkm_vk_hash =
-                        fs::read(format!("{}.vk_hash.bin", input_proof)).context("Read vk_hash")?;
-                    let version_path = format!("{input_proof}.zkm_version.bin");
-                    let zkm_version = fs::read(&version_path)
-                        .with_context(|| {
-                            format!("failed to read zkm_version file '{version_path}'")
-                        })
-                        .and_then(|raw_zkm_version| {
-                            String::from_utf8(raw_zkm_version).with_context(|| {
-                                format!("invalid UTF-8 in zkm_version file '{version_path}'")
-                            })
-                        })?;
-                    let prev_proof =
-                        classify_state_chain_output(&public_inputs).map_err(anyhow::Error::msg)?;
-                    (prev_proof, proof_bytes, public_inputs, zkm_vk_hash.to_vec(), zkm_version)
-                }
-                None => (
-                    StateChainPrevProofType::GenesisBlock,
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    ZKM_CIRCUIT_VERSION.into(),
-                ),
-            };
-
         let input: StateChainCircuitInput = StateChainCircuitInput {
             prev_proof,
             zkm_proof,
@@ -476,7 +458,6 @@ impl ProofBuilder for StateChainProofBuilder {
         // Generate the proofs.
         let (proof, cycles, proving_time) = tracing::info_span!("generate proof").in_scope(
             || -> anyhow::Result<(ZKMProofWithPublicValues, u64, f32)> {
-                let mut stdin = ZKMStdin::new();
                 stdin.write(&input);
                 let elf_id = if ELF_ID.get().is_none() {
                     ELF_ID
@@ -492,7 +473,7 @@ impl ProofBuilder for StateChainProofBuilder {
                     &self.client,
                     &self.proving_key,
                     &stdin,
-                    ZKMProofKind::Groth16,
+                    ZKMProofKind::Compressed,
                     elf_id,
                 )
             },
@@ -528,6 +509,7 @@ impl ProofBuilder for StateChainProofBuilder {
             &[
                 (".public_inputs.bin", public_values.as_slice()),
                 (".vk_hash.bin", vk_hash.as_bytes()),
+                (".vk.bin", &bincode::serialize(&self.verifying_key)?),
                 (".zkm_version.bin", proof.zkm_version.as_bytes()),
             ],
         )?;

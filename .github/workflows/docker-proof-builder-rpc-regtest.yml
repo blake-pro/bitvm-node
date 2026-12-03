@@ -42,8 +42,14 @@ jobs:
       - name: Install Dependencies
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libclang-18-dev
 
-      - name: Build binarys
-        run: export BITCOIN_NETWORK=regtest && source ~/.zkm-toolchain/env && cd proof-builder-rpc && cargo build --release
+      - name: Build Proof Builder
+        run: |
+          source ~/.zkm-toolchain/env
+          export BITCOIN_NETWORK=regtest ZKM_IMM_WRAP_VK=1
+          cargo build --release --locked -p commit-chain-proof
+          BITVM_COMPRESSED_COMMIT_PROGRAM_ID=$(RUST_LOG=off ZKM_PROVER=cpu target/release/commit-chain-proof --print-program-id)
+          export BITVM_COMPRESSED_COMMIT_PROGRAM_ID
+          cargo build --release --locked -p proof-builder-rpc
 
       - name: Extract version from Cargo.toml
         id: version

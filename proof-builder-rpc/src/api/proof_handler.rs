@@ -451,13 +451,16 @@ pub(super) async fn post_watchtower_proof_task(
             if watchtower_proof.proof_state == ProofState::Proven.to_i64()
                 && watchtower_proof.path_to_proof.is_some() =>
         {
+            let path = watchtower_proof.path_to_proof.unwrap();
+            let mut proof_data = ProofData::load_proof_data(&path, ProofType::Watchtower);
+            if proof_data.proof.len() != bitcoin_light_client_circuit::PROOF_SIZE {
+                proof_data.proof = std::fs::read(format!("{path}.groth16.bin"))
+                    .api_error("READ_WATCHTOWER_CHALLENGE_PROOF_ERROR")?;
+            }
             api_result.set("ready");
             ok_response(WatchtowerProofResponse {
                 state: ProofTaskState::Proven,
-                proof_data: Some(ProofData::load_proof_data(
-                    &watchtower_proof.path_to_proof.unwrap(),
-                    ProofType::Watchtower,
-                )),
+                proof_data: Some(proof_data),
                 error: None,
             })
         }

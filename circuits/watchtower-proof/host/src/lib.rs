@@ -1,10 +1,11 @@
 #![feature(trim_prefix_suffix)]
 //! Generate watchtower proof
-use anyhow::Context;
+use anyhow::{Context, ensure};
 use commit_chain::{CommitChainCircuitInput, CommitChainPrevProofType};
 use header_chain::{HeaderChainCircuitInput, HeaderChainPrevProofType};
 use zkm_sdk::{
-    HashableKey, ProverClient, ZKMProofKind, ZKMProofWithPublicValues, ZKMStdin, include_elf,
+    HashableKey, ProverClient, ZKMProof, ZKMProofKind, ZKMProofWithPublicValues, ZKMStdin,
+    include_elf,
 };
 
 use bitcoin::{Block, Network, Transaction, Txid, hashes::Hash};
@@ -18,7 +19,6 @@ static ELF_ID: OnceLock<String> = OnceLock::new();
 use proof_builder::{LongRunning, ProofBuilder, ProofRequest};
 
 use clap::Parser;
-use std::fs;
 
 // The arguments for the cli.
 #[derive(Debug, Clone, Parser, serde::Deserialize, serde::Serialize)]
@@ -141,6 +141,7 @@ pub struct WatchtowerProofBuilder {
     client: Arc<ProverClient>,
     proving_key: zkm_sdk::ZKMProvingKey,
     verifying_key: zkm_sdk::ZKMVerifyingKey,
+    wrap_for_challenge: bool,
 }
 
 impl WatchtowerProofBuilder {
@@ -152,7 +153,44 @@ impl WatchtowerProofBuilder {
     /// Sets the program up on a prover client that other builders may share.
     pub fn with_client(client: Arc<ProverClient>) -> Self {
         let (proving_key, verifying_key) = client.setup(WATCHTOWER);
-        Self { client, proving_key, verifying_key }
+        Self { client, proving_key, verifying_key, wrap_for_challenge: false }
+    }
+
+    /// Also wraps the proof for the existing Bitcoin challenge transaction format.
+    pub fn for_challenge(client: Arc<ProverClient>) -> Self {
+        Self { wrap_for_challenge: true, ..Self::with_client(client) }
+    }
+
+    /// Wraps the verified compressed proof with the same guest VK and public values.
+    fn wrap_challenge_proof(&self, proof: ZKMProofWithPublicValues) -> anyhow::Result<Vec<u8>> {
+        let ZKMProof::Compressed(inner) = proof.proof else {
+            anyhow::bail!("watchtower challenge requires a compressed proof to wrap");
+        };
+        let mut stdin = ZKMStdin::new();
+        stdin.write(&proof.public_values);
+        stdin.write_proof(*inner, self.verifying_key.vk.clone());
+        let (wrapped, _, _) = proof_builder::prove_timed(
+            &self.client,
+            &self.proving_key,
+            &stdin,
+            ZKMProofKind::CompressToGroth16,
+            None,
+        )
+        .context("wrap compressed watchtower proof for Bitcoin challenge")?;
+        let bytes = wrapped.bytes()?;
+        ensure!(
+            bytes.len() == bitcoin_light_client_circuit::PROOF_SIZE,
+            "unexpected watchtower Groth16 proof length"
+        );
+        verifier::verify_groth16_proof(
+            &bytes,
+            proof.public_values.as_slice(),
+            self.verifying_key.bytes32().as_bytes(),
+            &proof.zkm_version,
+        )
+        .map_err(anyhow::Error::msg)
+        .context("verify wrap against the Bitcoin challenge verifier")?;
+        Ok(bytes)
     }
 }
 
@@ -192,91 +230,54 @@ impl ProofBuilder for WatchtowerProofBuilder {
             anyhow::bail!("Invalid proof request type");
         };
 
-        // --- header chain --- //
-        let header_chain_input = {
-            let zkm_public_values =
-                fs::read(format!("{}.public_inputs.bin", header_chain_input_proof)).unwrap();
-            let zkm_proof = fs::read(header_chain_input_proof)
-                .context("Failed to read input proof file")
-                .unwrap();
-            let zkm_vk_hash =
-                fs::read(format!("{}.vk_hash.bin", header_chain_input_proof)).unwrap();
-            let version_path = format!("{header_chain_input_proof}.zkm_version.bin");
-            let zkm_version = fs::read(&version_path)
-                .with_context(|| format!("failed to read zkm_version file '{version_path}'"))
-                .and_then(|raw_zkm_version| {
-                    String::from_utf8(raw_zkm_version).with_context(|| {
-                        format!("invalid UTF-8 in zkm_version file '{version_path}'")
-                    })
-                })?;
-            let self_program_id =
-                verifier::program_id(&zkm_vk_hash, &zkm_version).map_err(anyhow::Error::msg)?;
-
-            HeaderChainCircuitInput {
-                prev_proof: HeaderChainPrevProofType::GenesisBlock, // unused
-                zkm_proof,
-                zkm_public_values,
-                zkm_vk_hash,
-                zkm_version,
-                self_program_id,
-                block_headers: vec![],
-            }
-        };
-
-        // --- commit chain --- //
+        let mut stdin = ZKMStdin::new();
         let commit_chain_input = {
-            let zkm_public_values =
-                fs::read(format!("{}.public_inputs.bin", commit_chain_input_proof)).unwrap();
-            let zkm_proof = fs::read(commit_chain_input_proof)
-                .context("Failed to read input proof file")
-                .unwrap();
-            let zkm_vk_hash =
-                fs::read(format!("{}.vk_hash.bin", commit_chain_input_proof)).unwrap();
-            let version_path = format!("{commit_chain_input_proof}.zkm_version.bin");
-            let zkm_version = fs::read(&version_path)
-                .with_context(|| format!("failed to read zkm_version file '{version_path}'"))
-                .and_then(|raw_zkm_version| {
-                    String::from_utf8(raw_zkm_version).with_context(|| {
-                        format!("invalid UTF-8 in zkm_version file '{version_path}'")
-                    })
-                })?;
-            let self_program_id =
-                verifier::program_id(&zkm_vk_hash, &zkm_version).map_err(anyhow::Error::msg)?;
+            let proof = proof_builder::chain_proof::ChainProof::read_for_guest(
+                commit_chain_input_proof,
+                &mut stdin,
+            )?;
+            let self_program_id = verifier::program_id(&proof.zkm_vk_hash, &proof.zkm_version)
+                .map_err(anyhow::Error::msg)?;
             CommitChainCircuitInput {
                 prev_proof: CommitChainPrevProofType::GenesisBlock, // unused
-                zkm_proof,
-                zkm_public_values,
-                zkm_vk_hash,
-                zkm_version,
+                zkm_proof: proof.zkm_proof,
+                zkm_public_values: proof.zkm_public_values,
+                zkm_vk_hash: proof.zkm_vk_hash,
+                zkm_version: proof.zkm_version,
                 self_program_id,
                 commits: vec![],
             }
         };
-
-        // --- state chain --- //
+        let header_chain_input = {
+            let proof = proof_builder::chain_proof::ChainProof::read_for_guest(
+                header_chain_input_proof,
+                &mut stdin,
+            )?;
+            let self_program_id = verifier::program_id(&proof.zkm_vk_hash, &proof.zkm_version)
+                .map_err(anyhow::Error::msg)?;
+            HeaderChainCircuitInput {
+                prev_proof: HeaderChainPrevProofType::GenesisBlock, // unused
+                zkm_proof: proof.zkm_proof,
+                zkm_public_values: proof.zkm_public_values,
+                zkm_vk_hash: proof.zkm_vk_hash,
+                zkm_version: proof.zkm_version,
+                self_program_id,
+                block_headers: vec![],
+            }
+        };
         let state_chain_input = {
-            let zkm_proof = fs::read(state_chain_input_proof)
-                .context("Failed to read input proof file")
-                .unwrap();
-            let zkm_public_values =
-                fs::read(format!("{}.public_inputs.bin", state_chain_input_proof)).unwrap();
-            let zkm_vk_hash = fs::read(format!("{}.vk_hash.bin", state_chain_input_proof)).unwrap();
-            let version_path = format!("{state_chain_input_proof}.zkm_version.bin");
-            let zkm_version = fs::read(&version_path)
-                .with_context(|| format!("failed to read zkm_version file '{version_path}'"))
-                .and_then(|raw_zkm_version| {
-                    String::from_utf8(raw_zkm_version).with_context(|| {
-                        format!("invalid UTF-8 in zkm_version file '{version_path}'")
-                    })
-                })?;
-            let self_program_id =
-                verifier::program_id(&zkm_vk_hash, &zkm_version).map_err(anyhow::Error::msg)?;
+            let proof = proof_builder::chain_proof::ChainProof::read_for_guest(
+                state_chain_input_proof,
+                &mut stdin,
+            )?;
+            let self_program_id = verifier::program_id(&proof.zkm_vk_hash, &proof.zkm_version)
+                .map_err(anyhow::Error::msg)?;
             StateChainCircuitInput {
                 prev_proof: StateChainPrevProofType::GenesisBlock, // unused
-                zkm_proof,
-                zkm_public_values,
-                zkm_vk_hash,
-                zkm_version,
+                zkm_proof: proof.zkm_proof,
+                zkm_public_values: proof.zkm_public_values,
+                zkm_vk_hash: proof.zkm_vk_hash,
+                zkm_version: proof.zkm_version,
                 self_program_id,
                 blocks: vec![],
             }
@@ -284,7 +285,7 @@ impl ProofBuilder for WatchtowerProofBuilder {
         // --- spv --- //
         let genesis_sequencer_commit_txid = Txid::from_str(genesis_sequencer_commit_txid)?;
         let bitcoin_block_headers =
-            proof_builder::headers::proven_headers(&header_chain_input_proof)
+            proof_builder::headers::proven_headers(header_chain_input_proof)
                 .context("read the headers of the header-chain proof")?;
         tracing::info!("block headers: {:?}", bitcoin_block_headers.len());
         let found = bitcoin_block_headers
@@ -308,7 +309,6 @@ impl ProofBuilder for WatchtowerProofBuilder {
         // Generate the proofs.
         let (proof, cycles, proving_time) = tracing::info_span!("generate proof").in_scope(
             || -> anyhow::Result<(ZKMProofWithPublicValues, u64, f32)> {
-                let mut stdin = ZKMStdin::new();
                 stdin.write(&genesis_sequencer_commit_txid.to_byte_array());
                 stdin.write(&header_chain_input);
                 stdin.write(&commit_chain_input);
@@ -328,7 +328,7 @@ impl ProofBuilder for WatchtowerProofBuilder {
                     &self.client,
                     &self.proving_key,
                     &stdin,
-                    ZKMProofKind::Groth16,
+                    ZKMProofKind::Compressed,
                     elf_id,
                 )
             },
@@ -356,15 +356,20 @@ impl ProofBuilder for WatchtowerProofBuilder {
         let public_values = proof.public_values.to_vec();
         let public_value_hex = hex::encode(&public_values);
         let vk_hash = self.verifying_key.bytes32();
-        proof_builder::artifacts::publish_artifacts(
-            output,
-            &proof_bytes,
-            &[
-                (".public_inputs.bin", public_values.as_slice()),
-                (".vk_hash.bin", vk_hash.as_bytes()),
-                (".zkm_version.bin", proof.zkm_version.as_bytes()),
-            ],
-        )?;
+        let vk = bincode::serialize(&self.verifying_key)?;
+        let version = proof.zkm_version.clone();
+        let mut sidecars: Vec<(&str, &[u8])> = vec![
+            (".public_inputs.bin", &public_values),
+            (".vk_hash.bin", vk_hash.as_bytes()),
+            (".vk.bin", &vk),
+            (".zkm_version.bin", version.as_bytes()),
+        ];
+        let wrapped;
+        if self.wrap_for_challenge {
+            wrapped = self.wrap_challenge_proof(proof)?;
+            sidecars.push((".groth16.bin", &wrapped));
+        }
+        proof_builder::artifacts::publish_artifacts(output, &proof_bytes, &sidecars)?;
         Ok((public_value_hex, proof_size))
     }
 }

@@ -188,8 +188,6 @@ impl LongRunning for Args {
 /// A program that aggregates the proofs of the simple program.
 pub const OPERATOR: &[u8] = include_elf!("operator-guest");
 
-use std::fs;
-
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, OnceLock};
 static ELF_ID: OnceLock<String> = OnceLock::new();
@@ -464,111 +462,69 @@ impl ProofBuilder for OperatorProofBuilder {
             anyhow::bail!("Invalid proof request type");
         };
 
-        // --- header chain --- //
-        let header_chain_input = {
-            let zkm_public_values =
-                fs::read(format!("{}.public_inputs.bin", header_chain_input_proof)).unwrap();
-            let zkm_proof = fs::read(header_chain_input_proof)
-                .context("Failed to read input proof file")
-                .unwrap();
-            let zkm_vk_hash =
-                fs::read(format!("{}.vk_hash.bin", header_chain_input_proof)).unwrap();
-            let version_path = format!("{header_chain_input_proof}.zkm_version.bin");
-            let zkm_version = fs::read(&version_path)
-                .with_context(|| format!("failed to read zkm_version file '{version_path}'"))
-                .and_then(|raw_zkm_version| {
-                    String::from_utf8(raw_zkm_version).with_context(|| {
-                        format!("invalid UTF-8 in zkm_version file '{version_path}'")
-                    })
-                })?;
-            let self_program_id =
-                verifier::program_id(&zkm_vk_hash, &zkm_version).map_err(anyhow::Error::msg)?;
-            HeaderChainCircuitInput {
-                prev_proof: HeaderChainPrevProofType::GenesisBlock, // unused
-                zkm_proof,
-                zkm_public_values,
-                zkm_vk_hash,
-                zkm_version,
-                self_program_id,
-                block_headers: vec![],
-            }
-        };
-
-        // --- commit chain --- //
+        let mut stdin = ZKMStdin::new();
         let commit_chain_input = {
-            let zkm_public_values =
-                fs::read(format!("{}.public_inputs.bin", commit_chain_input_proof)).unwrap();
-            let zkm_proof = fs::read(commit_chain_input_proof)
-                .context("Failed to read input proof file")
-                .unwrap();
-            let zkm_vk_hash =
-                fs::read(format!("{}.vk_hash.bin", commit_chain_input_proof)).unwrap();
-            let version_path = format!("{commit_chain_input_proof}.zkm_version.bin");
-            let zkm_version = fs::read(&version_path)
-                .with_context(|| format!("failed to read zkm_version file '{version_path}'"))
-                .and_then(|raw_zkm_version| {
-                    String::from_utf8(raw_zkm_version).with_context(|| {
-                        format!("invalid UTF-8 in zkm_version file '{version_path}'")
-                    })
-                })?;
-            let self_program_id =
-                verifier::program_id(&zkm_vk_hash, &zkm_version).map_err(anyhow::Error::msg)?;
+            let proof = proof_builder::chain_proof::ChainProof::read_for_guest(
+                commit_chain_input_proof,
+                &mut stdin,
+            )?;
+            let self_program_id = verifier::program_id(&proof.zkm_vk_hash, &proof.zkm_version)
+                .map_err(anyhow::Error::msg)?;
             CommitChainCircuitInput {
                 prev_proof: CommitChainPrevProofType::GenesisBlock, // unused
-                zkm_proof,
-                zkm_public_values,
-                zkm_vk_hash,
-                zkm_version,
+                zkm_proof: proof.zkm_proof,
+                zkm_public_values: proof.zkm_public_values,
+                zkm_vk_hash: proof.zkm_vk_hash,
+                zkm_version: proof.zkm_version,
                 self_program_id,
                 commits: vec![],
             }
         };
-
-        // --- state chain --- //
+        let header_chain_input = {
+            let proof = proof_builder::chain_proof::ChainProof::read_for_guest(
+                header_chain_input_proof,
+                &mut stdin,
+            )?;
+            let self_program_id = verifier::program_id(&proof.zkm_vk_hash, &proof.zkm_version)
+                .map_err(anyhow::Error::msg)?;
+            HeaderChainCircuitInput {
+                prev_proof: HeaderChainPrevProofType::GenesisBlock, // unused
+                zkm_proof: proof.zkm_proof,
+                zkm_public_values: proof.zkm_public_values,
+                zkm_vk_hash: proof.zkm_vk_hash,
+                zkm_version: proof.zkm_version,
+                self_program_id,
+                block_headers: vec![],
+            }
+        };
         let state_chain_input = {
-            let zkm_proof = fs::read(state_chain_input_proof)
-                .context("Failed to read input proof file")
-                .unwrap();
-            let zkm_public_values =
-                fs::read(format!("{}.public_inputs.bin", state_chain_input_proof)).unwrap();
-            let zkm_vk_hash = fs::read(format!("{}.vk_hash.bin", state_chain_input_proof)).unwrap();
-            let version_path = format!("{state_chain_input_proof}.zkm_version.bin");
-            let zkm_version = fs::read(&version_path)
-                .with_context(|| format!("failed to read zkm_version file '{version_path}'"))
-                .and_then(|raw_zkm_version| {
-                    String::from_utf8(raw_zkm_version).with_context(|| {
-                        format!("invalid UTF-8 in zkm_version file '{version_path}'")
-                    })
-                })?;
-            let self_program_id =
-                verifier::program_id(&zkm_vk_hash, &zkm_version).map_err(anyhow::Error::msg)?;
-            // Fail here rather than after a proving run.
+            let proof = proof_builder::chain_proof::ChainProof::read_for_guest(
+                state_chain_input_proof,
+                &mut stdin,
+            )?;
             anyhow::ensure!(
-                decode_state_chain_circuit_output(&zkm_public_values)
+                decode_state_chain_circuit_output(&proof.zkm_public_values)
                     .chain_state
                     .withdrawals
                     .verify_proof(withdrawal_leaf(gateway_address, graph_id), withdrawal_proof),
                 "withdrawal proof does not match the state-chain proof"
             );
-
+            let self_program_id = verifier::program_id(&proof.zkm_vk_hash, &proof.zkm_version)
+                .map_err(anyhow::Error::msg)?;
             StateChainCircuitInput {
                 prev_proof: StateChainPrevProofType::GenesisBlock, // unused
-                zkm_proof,
-                zkm_public_values,
-                zkm_vk_hash,
-                zkm_version,
+                zkm_proof: proof.zkm_proof,
+                zkm_public_values: proof.zkm_public_values,
+                zkm_vk_hash: proof.zkm_vk_hash,
+                zkm_version: proof.zkm_version,
                 self_program_id,
                 blocks: vec![],
             }
         };
-
-        // --- spv --- //
-        //let latest_sequencer_commit_txid = Txid::from_str(&latest_sequencer_commit_txid).unwrap();
-
         let operator_genesis_sequencer_commit_txid = Txid::from_str(genesis_sequencer_commit_txid)?;
 
         let bitcoin_block_headers =
-            proof_builder::headers::proven_headers(&header_chain_input_proof)
+            proof_builder::headers::proven_headers(header_chain_input_proof)
                 .context("read the headers of the header-chain proof")?;
 
         let found = bitcoin_block_headers.iter().position(|h| {
@@ -618,8 +574,6 @@ impl ProofBuilder for OperatorProofBuilder {
         // Generate the proofs
         let (proof, cycles, proving_time) = tracing::info_span!("generate proof").in_scope(
             || -> anyhow::Result<(ZKMProofWithPublicValues, u64, f32)> {
-                let mut stdin = ZKMStdin::new();
-
                 let included_watchtowers: U256 = U256::from_str(included_watchtowers).unwrap();
                 stdin.write(&included_watchtowers);
 
@@ -732,7 +686,7 @@ mod tests {
     async fn test_parse_operator_proof() {
         let proof_path = "/home/ubuntu/data/proof-builder-rpc/circuits/data/operator/3c2917b82fe14ef7b8cc8bef3ecd700f.bin";
         let proof_bytes = std::fs::read(proof_path).unwrap();
-        let vk_bytes = fs::read(format!("{proof_path}.vk_hash.bin")).unwrap();
+        let vk_bytes = std::fs::read(format!("{proof_path}.vk_hash.bin")).unwrap();
 
         let proof: ZKMProofWithPublicValues = bincode::deserialize(&proof_bytes).unwrap();
 
