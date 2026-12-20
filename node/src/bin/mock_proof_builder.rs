@@ -48,7 +48,7 @@ const MOCK_OPERATOR_ENCODED_PROOF: &str = "2c88102ff14026ed35c76229319008d52e8ba
 
 fn mock_operator_template() -> ZKMProofWithPublicValues {
     use sha2::{Digest, Sha256};
-    let vk_hash: [u8; 32] = Sha256::digest(&*zkm_verifier::IMM_GROTH16_VK_BYTES).into();
+    let vk_hash: [u8; 32] = Sha256::digest(*zkm_verifier::IMM_GROTH16_VK_BYTES).into();
     let groth16 = serde_json::from_value(serde_json::json!({
         "public_inputs": ["", "", ""],
         "encoded_proof": MOCK_OPERATOR_ENCODED_PROOF,
@@ -411,6 +411,7 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let args = Args::parse();
+    bitvm_noded::env::validate_stark_network(bitcoin::Network::Regtest)?;
     let state = Arc::new(build_state());
     let app = router(state);
 

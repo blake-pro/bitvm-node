@@ -234,6 +234,7 @@ async fn wait_for_graph_ready(
 async fn main() -> Result<()> {
     dotenv::dotenv().ok();
     let args = Args::parse();
+    bitvm_noded::env::validate_stark_network(bitcoin::Network::Regtest)?;
     let client = reqwest::Client::new();
     let base_url = &args.rpc_url;
 

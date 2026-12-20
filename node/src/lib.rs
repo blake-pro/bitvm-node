@@ -3,6 +3,7 @@ pub mod clock;
 pub mod control;
 pub mod engine_bridge;
 pub mod env;
+pub mod gc_artifact_store;
 pub mod messages;
 pub mod metrics_service;
 pub mod middleware;

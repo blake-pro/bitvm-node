@@ -467,7 +467,11 @@ pub async fn parse_graph_raw_data(
     .await;
 
     match parse_result {
-        Ok(Ok(data)) => Ok(data),
+        Ok(Ok(data)) => {
+            crate::env::validate_stark_graph(&data.parameters)
+                .map_err(|error| SpecialError::InvalidGraph(error.to_string()))?;
+            Ok(data)
+        }
         Ok(Err(e)) => {
             // Normal JSON parsing error
             error!("Failed to parse graph data for graph_id {graph_id}: {e}");
@@ -498,6 +502,7 @@ pub async fn serialize_graph_raw_data(
     graph: &SimplifiedBitvmGcGraph,
     graph_id: Uuid,
 ) -> Result<String> {
+    crate::env::validate_stark_graph(&graph.parameters)?;
     let graph_clone = graph.clone();
     let serialize_result =
         tokio::task::spawn_blocking(move || serde_json::to_string(&graph_clone)).await;
@@ -610,6 +615,8 @@ fn check_graph_definition(
     stored_definition_hash: &str,
     simplified_graph: &SimplifiedBitvmGcGraph,
 ) -> Result<BitvmGcGraph> {
+    crate::env::validate_stark_graph(&simplified_graph.parameters)
+        .map_err(|error| SpecialError::InvalidGraph(error.to_string()))?;
     if simplified_graph.parameters.graph_id != graph_id
         || simplified_graph.parameters.instance_parameters.instance_id != instance_id
     {
@@ -786,6 +793,9 @@ mod definition_tests {
 
     #[tokio::test]
     async fn the_public_build_checks_what_the_validated_load_checks() {
+        if crate::env::rerun_on_regtest() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let db =
             LocalDB::new(&format!("sqlite:{}", dir.path().join("defs.db").display()), false).await;
@@ -827,6 +837,11 @@ mod definition_tests {
         assert!(read_graph_definition(&mut storage, Uuid::new_v4(), graph_id).await.is_err());
         // Without its operator pre-signatures the graph fails both ways alike.
         let stored = read_graph_definition(&mut storage, instance_id, graph_id).await.unwrap();
+        let mut wrong = simplified.clone();
+        wrong.parameters.instance_parameters.network = bitcoin::Network::Testnet4;
+        let rejected =
+            check_graph_definition(instance_id, graph_id, &definition_hash, &wrong).err().unwrap();
+        assert!(format!("{rejected:#}").contains("M=1"));
         let built = stored.unwrap().build().err().unwrap();
         let loaded = load_validated_graph_definition(&mut storage, instance_id, graph_id)
             .await

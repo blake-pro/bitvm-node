@@ -1,4 +1,6 @@
-//! The BABE setup state and soldering payloads kept on disk during graph setup.
+//! Keep private signing state separate from the shared setup artifacts.
+mod stark;
+pub use stark::{AssertFreeze, StarkSigning};
 
 use crate::env::*;
 use crate::messages::SolderingProofReady;

@@ -322,6 +322,9 @@ mod admission_tests {
 
     #[tokio::test]
     async fn pulled_malformed_graphs_reject_before_rebuild_and_same_id_can_be_retried() {
+        if crate::env::rerun_on_regtest() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let db = LocalDB::new_with_busy_timeout(
             &format!("sqlite:{}", dir.path().join("pull.db").display()),
@@ -368,6 +371,9 @@ mod admission_tests {
 
     #[tokio::test]
     async fn finalized_slot_pull_rejects_an_operator_only_copy_before_storing() {
+        if crate::env::rerun_on_regtest() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let db = LocalDB::new_with_busy_timeout(
             &format!("sqlite:{}", dir.path().join("pull.db").display()),

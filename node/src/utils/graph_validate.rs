@@ -273,6 +273,7 @@ async fn validate_prekickoff_continuity(
 }
 
 pub fn validate_graph_preflight(parameters: &BitvmGcGraphParameters) -> Result<()> {
+    validate_stark_graph(parameters).map_err(|e| SpecialError::InvalidGraph(e.to_string()))?;
     parameters.validate_basic().map_err(|error| {
         SpecialError::InvalidGraph(format!("invalid graph parameters: {error}"))
     })?;
@@ -661,6 +662,9 @@ mod admission_tests {
     #[tokio::test]
     async fn malformed_proposals_are_permanent_rejections_and_next_candidate_reaches_chain_binding()
     {
+        if crate::env::rerun_on_regtest() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let db = LocalDB::new_with_busy_timeout(
             &format!("sqlite:{}", dir.path().join("admission.db").display()),

@@ -9,6 +9,7 @@ pub mod keys;
 #[cfg(feature = "mock-gc")]
 pub mod mock_gc;
 pub mod pegin;
+pub mod stark_gc;
 pub mod timelocks;
 pub mod types;
 

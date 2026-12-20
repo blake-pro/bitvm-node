@@ -913,6 +913,35 @@ pub struct SequencerSetScanState {
     pub updated_at: i64,
 }
 
+/// The private journal never stores key seeds or artifact storage credentials.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WotsScope {
+    pub network: bitcoin::Network,
+    pub graph: Uuid,
+    pub purpose: WotsPurpose,
+    pub key_id: [u8; 32],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WotsPurpose {
+    CommitPubin,
+    Assert,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct FrozenWots {
+    pub bytes: Vec<u8>,
+    pub shards: u32,
+    pub ready: bool,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct WotsShard {
+    pub outpoint: bitcoin::OutPoint,
+    pub witness: Vec<u8>,
+    pub confirmed: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -259,6 +259,36 @@ pub fn parse_bitcoin_network(network: &str) -> Result<Network> {
     }
 }
 
+/// Read without the legacy testnet default before any M=1 filesystem or signing operation.
+pub fn stark_network() -> Result<String> {
+    let configured =
+        std::env::var(ENV_BITCOIN_NETWORK).context("missing BITCOIN_NETWORK for M=1")?;
+    bitvm_lib::stark_gc::require_regtest(Some(&configured), Network::Regtest)?;
+    Ok(configured)
+}
+
+/// Check the explicit runtime setting even in builds with real M=1 garbling.
+pub fn validate_stark_network(network: Network) -> Result<()> {
+    bitvm_lib::stark_gc::require_regtest(
+        std::env::var(ENV_BITCOIN_NETWORK).ok().as_deref(),
+        network,
+    )
+}
+
+/// Check the graph before loading, accepting or signing it during the migration.
+pub fn validate_stark_graph(params: &bitvm_lib::types::BitvmGcGraphParameters) -> Result<()> {
+    validate_stark_network(params.network())?;
+    let [verifier] = params.gc_data.as_slice() else {
+        anyhow::bail!("M=1 requires exactly one verifier");
+    };
+    anyhow::ensure!(
+        verifier.verifier_pubkey.inner.x_only_public_key().0
+            != params.operator_taproot_public_key(),
+        "M=1 requires distinct operator and verifier keys"
+    );
+    Ok(())
+}
+
 /// The configured Bitcoin network. An unknown name is a configuration error, not testnet4.
 pub fn get_network() -> Network {
     let network = std::env::var(ENV_BITCOIN_NETWORK).unwrap_or("testnet4".to_string());
@@ -1055,6 +1085,32 @@ pub fn get_genesis_sequencer_commit_id() -> [u8; 32] {
     txid.to_byte_array()
 }
 
+/// Run the current graph test with an explicit Regtest configuration, without changing
+/// the parent process environment shared by other Rust tests.
+#[cfg(test)]
+pub(crate) fn rerun_on_regtest() -> bool {
+    if std::env::var(ENV_BITCOIN_NETWORK).as_deref() == Ok("regtest")
+        && get_min_required_verifier().ok() == Some(1)
+    {
+        return false;
+    }
+    let thread = std::thread::current();
+    let test = thread.name().expect("named Rust test");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .env(ENV_BITCOIN_NETWORK, "regtest")
+        .env(ENV_MIN_REQUIRED_VERIFIER, "1")
+        .args(["--exact", test])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1117,6 +1173,33 @@ mod tests {
         check_writable_dir(&dir.join("nested")).unwrap();
         assert!(dir.join("nested").is_dir());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn explicit_regtest_only() {
+        if let Ok(expected) = std::env::var("STARK_NETWORK_TEST_CHILD") {
+            let valid = expected == "regtest";
+            assert_eq!(stark_network().is_ok(), valid);
+            assert_eq!(validate_stark_network(Network::Regtest).is_ok(), valid);
+            for net in [Network::Bitcoin, Network::Testnet, Network::Testnet4, Network::Signet] {
+                assert!(validate_stark_network(net).is_err());
+            }
+            return;
+        }
+        for name in ["regtest", "bitcoin", "testnet", "testnet4", "signet", "other", "missing"] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .env("STARK_NETWORK_TEST_CHILD", name)
+                .args(["--exact", "env::tests::explicit_regtest_only"]);
+            if name == "missing" {
+                child.env_remove(ENV_BITCOIN_NETWORK);
+            } else {
+                child.env(ENV_BITCOIN_NETWORK, name);
+            }
+            let output = child.output().unwrap();
+            assert!(output.status.success(), "{name}: {}", String::from_utf8_lossy(&output.stdout));
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        }
     }
 
     #[test]

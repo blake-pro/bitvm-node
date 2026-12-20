@@ -52,6 +52,7 @@ struct SendVerifierChallengeResponse {
 async fn main() -> Result<()> {
     dotenv::dotenv().ok();
     let args = Args::parse();
+    bitvm_noded::env::validate_stark_network(bitcoin::Network::Regtest)?;
     let request_target = format!("/v1/graphs/{}/send-verifier-challenge", args.graph_id);
     let url = format!("{}{}", args.rpc_url.trim_end_matches('/'), request_target);
 

@@ -336,6 +336,7 @@ fn invalid<T>(message: impl Into<String>) -> Result<T> {
 // ----------------------------------------------------------------- operator
 
 async fn operator_init_graph(_deps: &JobDeps, graph_id: Uuid, params: &[u8]) -> Result<Step> {
+    crate::env::stark_network()?;
     let start: OperatorStart = bincode::deserialize(params).context("decode operator_start")?;
     let (master, operator_pubkey) = local_operator()?;
     let init = build_signed_init_graph(start.instance_id, graph_id, &master.master_keypair())?;
@@ -869,6 +870,7 @@ async fn build_graph(deps: &JobDeps, graph_id: Uuid, _params: &[u8]) -> Result<S
                 graph_id,
             )
             .await?;
+            crate::env::validate_stark_graph(&graph_params)?;
             let challenge_init_txid = generate_bitvm_graph(graph_params.clone())?
                 .watchtower_challenge_init
                 .tx()

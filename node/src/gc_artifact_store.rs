@@ -1,0 +1,494 @@
+//! Shared filesystem GC objects. A manifest is visible only after all three files sync.
+//! The private WOTS journal lives in the operator's database, never under this root.
+use anyhow::{Context, Result, ensure};
+use bitvm_lib::stark_gc::{
+    Digest, Graph,
+    adapter::{self, Circuit, Operator, verify_object},
+    input_scheme::Layout,
+    validity_proof::{Manifest, Object, sizes},
+};
+use rayon::{ThreadPool, ThreadPoolBuilder};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+
+const OBJECTS: [&str; 3] = ["wots.bin", "translation.bin", "gates.bin"];
+
+#[derive(Clone, Copy)]
+pub struct Limits {
+    pub disk_floor: u64,
+    pub memory_bytes: u64,
+    pub io_jobs: usize,
+    pub cpu_threads: usize,
+    pub safe_blocks: u32,
+}
+#[derive(Default)]
+struct Usage {
+    jobs: usize,
+    memory: u64,
+    disk: u64,
+}
+pub struct GcArtifactStore {
+    root: PathBuf,
+    limits: Limits,
+    usage: Mutex<Usage>,
+    pool: ThreadPool,
+}
+struct Reservation<'a> {
+    store: &'a GcArtifactStore,
+    disk: u64,
+    memory: u64,
+    _lock: File,
+}
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        let mut usage = self.store.usage.lock().unwrap_or_else(|e| e.into_inner());
+        usage.jobs -= 1;
+        usage.disk -= self.disk;
+        usage.memory -= self.memory;
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Settlement {
+    Take1,
+    Take2,
+    Disprove,
+    PubinDisprove,
+    AssertTimeout,
+    AssertFundingTimeout,
+    Watchtower,
+    Guardian,
+}
+
+/// Supply the latest reconciled chain state, never a local artifact age.
+pub struct Retention {
+    pub terminal: Option<(Settlement, u32)>,
+    pub tip: u32,
+    pub challenge_until: u32,
+    pub settled: bool,
+    pub recovery_pending: bool,
+}
+
+fn open_files(dir: &Path) -> Result<[File; 3]> {
+    let [a, b, c] = OBJECTS.map(|name| File::open(dir.join(name)));
+    Ok([a?, b?, c?])
+}
+
+impl GcArtifactStore {
+    /// One store per node shares the CPU pool and admission budget across graphs.
+    pub fn new(root: PathBuf, limits: Limits) -> Result<Self> {
+        ensure!(
+            limits.io_jobs > 0
+                && limits.cpu_threads > 0
+                && limits.memory_bytes > 0
+                && limits.safe_blocks > 0,
+            "invalid GC quota"
+        );
+        fs::create_dir_all(&root)?;
+        let pool = ThreadPoolBuilder::new().num_threads(limits.cpu_threads).build()?;
+        Ok(Self { root, limits, pool, usage: Mutex::default() })
+    }
+
+    /// Reserve space including temporary overhead and keep cleanup out of this graph.
+    fn reserve(&self, g: &Graph, disk: u64, memory: u64) -> Result<Reservation<'_>> {
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.root.join(format!("{}.lock", g.id())))?;
+        lock.try_lock().context("GC graph busy")?;
+        let mut usage = self.usage.lock().unwrap_or_else(|e| e.into_inner());
+        ensure!(
+            usage.jobs < self.limits.io_jobs && self.limits.memory_bytes - usage.memory >= memory,
+            "GC resource quota exhausted"
+        );
+        usage.jobs += 1;
+        usage.memory += memory;
+        drop(usage);
+        let mut guard = Reservation { store: self, disk: 0, memory, _lock: lock };
+        self.reserve_disk(g, &mut guard, disk)?;
+        Ok(guard)
+    }
+
+    /// Charge only the remaining download once the graph lock protects partial files.
+    fn reserve_disk(&self, g: &Graph, guard: &mut Reservation<'_>, disk: u64) -> Result<()> {
+        if disk == 0 {
+            return Ok(());
+        }
+        let stats = rustix::fs::statvfs(&self.root)?;
+        let available = stats.f_bavail.saturating_mul(stats.f_frsize);
+        let mut usage = self.usage.lock().unwrap_or_else(|e| e.into_inner());
+        let disk = disk.saturating_add(disk / 5);
+        if available.saturating_sub(self.limits.disk_floor).saturating_sub(usage.disk) < disk {
+            tracing::warn!(graph=%g.id(),available,disk,"GC disk quota exceeded");
+            anyhow::bail!("GC disk quota exceeded");
+        }
+        usage.disk += disk;
+        guard.disk += disk;
+        Ok(())
+    }
+
+    /// Keep partial downloads invisible and scoped to their immutable transcript.
+    fn stage(&self, graph: &Graph, tag: &str) -> Result<PathBuf> {
+        let dir = self.root.join(graph.id().to_string());
+        fs::create_dir_all(&dir)?;
+        ensure!(!dir.symlink_metadata()?.is_symlink(), "invalid graph directory");
+        File::open(&self.root)?.sync_all()?;
+        let stage = dir.join(format!(".partial-{tag}"));
+        fs::create_dir_all(&stage)?;
+        ensure!(!stage.symlink_metadata()?.is_symlink(), "invalid staging directory");
+        Ok(stage)
+    }
+
+    /// Keep the local descriptor and the agreed transcript in sync across restarts.
+    fn open_manifest(&self, manifest: &Manifest) -> Result<[File; 3]> {
+        let dir = self.root.join(manifest.prefix());
+        let mut json = Vec::new();
+        File::open(dir.join("manifest.json"))?.take(8193).read_to_end(&mut json)?;
+        ensure!(
+            json.len() <= 8192 && serde_json::from_slice::<Manifest>(&json)? == *manifest,
+            "wrong GC manifest"
+        );
+        open_files(&dir)
+    }
+
+    fn validate_files(&self, manifest: &Manifest) -> Result<()> {
+        let mut files = self.open_manifest(manifest)?;
+        for (file, obj) in files.iter_mut().zip(manifest.statement.objects) {
+            verify_object(file, obj)?;
+        }
+        Ok(())
+    }
+
+    /// A directory rename publishes all files together. Never replace an existing setup.
+    fn publish(&self, stage: &Path, manifest: &Manifest) -> Result<()> {
+        let dst = self.root.join(manifest.prefix());
+        if dst.exists() {
+            self.validate_files(manifest)?;
+            fs::remove_dir_all(stage)?;
+            return Ok(());
+        }
+        for (mut f, obj) in open_files(stage)?.into_iter().zip(manifest.statement.objects) {
+            f.sync_all()?;
+            verify_object(&mut f, obj)?;
+        }
+        let mut json = File::create(stage.join("manifest.json"))?;
+        json.write_all(&serde_json::to_vec(manifest)?)?;
+        json.sync_all()?;
+        File::open(stage)?.sync_all()?;
+        fs::rename(stage, &dst)?;
+        File::open(dst.parent().context("missing GC directory")?)?.sync_all()?;
+        Ok(())
+    }
+
+    /// Generate locally with a bounded worker pool and no serialized operator state.
+    pub fn generate(&self, g: &Graph, circuit: &Circuit, master: &Digest) -> Result<Manifest> {
+        let network = crate::env::stark_network()?;
+        let operator = Operator::derive(Some(&network), g, master)?;
+        let _guard =
+            self.reserve(g, sizes(circuit.layout()).iter().sum(), circuit.working_bytes())?;
+        let stage = self.stage(g, "operator")?;
+        let [a, b, c] = OBJECTS.map(|name| File::create(stage.join(name)));
+        let writers = [a?, b?, c?];
+        let manifest = self.pool.install(|| operator.setup(Some(&network), circuit, writers))?;
+        self.publish(&stage, &manifest)?;
+        Ok(manifest)
+    }
+
+    /// Receive from a seekable shared path or range reader, resuming each validated prefix.
+    pub fn receive<R: Read + Seek>(
+        &self,
+        g: &Graph,
+        layout: Layout,
+        m: &Manifest,
+        sources: [R; 3],
+    ) -> Result<()> {
+        m.check(Some(&crate::env::stark_network()?), g, layout)?;
+        let dst = self.root.join(m.prefix());
+        let mut guard = self.reserve(g, 0, 2 << 20)?;
+        if dst.exists() {
+            return self.validate_files(m);
+        }
+        let stage = self.stage(g, &hex::encode(m.commitment))?;
+        let mut remaining = 0;
+        for (name, size) in OBJECTS.into_iter().zip(sizes(layout)) {
+            let path = stage.join(name);
+            let offset = if path.try_exists()? {
+                let meta = path.symlink_metadata()?;
+                ensure!(meta.is_file(), "invalid partial GC file");
+                meta.len()
+            } else {
+                0
+            };
+            remaining += size.saturating_sub(offset);
+        }
+        self.reserve_disk(g, &mut guard, remaining)?;
+        for ((source, name), obj) in sources.into_iter().zip(OBJECTS).zip(m.statement.objects) {
+            resume(source, &stage.join(name), obj)?;
+        }
+        self.publish(&stage, m)
+    }
+
+    /// Hold the graph lock across both acceptance and any optional dispute evaluation.
+    pub fn verify(
+        &self,
+        g: &Graph,
+        circuit: &Circuit,
+        m: &Manifest,
+        agreed: Digest,
+        lock: [u8; 20],
+        stacks: Option<&[Vec<Vec<u8>>]>,
+    ) -> Result<Option<[u8; 16]>> {
+        let network = crate::env::stark_network()?;
+        m.check(Some(&network), g, circuit.layout())?;
+        let _guard = self.reserve(g, 0, circuit.working_bytes())?;
+        let files = self.open_manifest(m)?;
+        self.pool.install(|| {
+            let accepted = adapter::accept(Some(&network), g, circuit, m, agreed, lock, files)?;
+            match stacks {
+                Some(items) => accepted.evaluate(items),
+                None => Ok(None),
+            }
+        })
+    }
+
+    /// Remove only public files after settlement finality and all dispute windows.
+    pub fn reclaim(&self, g: &Graph, state: Retention) -> Result<bool> {
+        g.validate(Some(&crate::env::stark_network()?))?;
+        let _guard = self.reserve(g, 0, 0)?;
+        let Some((_, height)) = state.terminal else { return Ok(false) };
+        if !state.settled
+            || state.recovery_pending
+            || state.tip <= state.challenge_until
+            || state.tip.saturating_sub(height) < self.limits.safe_blocks
+        {
+            return Ok(false);
+        }
+        let dir = self.root.join(g.id().to_string());
+        if !dir.exists() {
+            return Ok(false);
+        }
+        fs::remove_dir_all(dir)?;
+        File::open(&self.root)?.sync_all()?;
+        Ok(true)
+    }
+}
+
+/// Reuse a partial file after a transport interruption. A failed final hash resets it.
+fn resume(mut source: impl Read + Seek, path: &Path, obj: Object) -> Result<()> {
+    let mut file =
+        OpenOptions::new().create(true).truncate(false).read(true).write(true).open(path)?;
+    ensure!(source.seek(SeekFrom::End(0))? == obj.bytes, "unexpected source length");
+    let offset = file.seek(SeekFrom::End(0))?;
+    if offset > obj.bytes {
+        file.set_len(0)?;
+        anyhow::bail!("invalid partial GC object")
+    }
+    source.seek(SeekFrom::Start(offset))?;
+    let n = std::io::copy(&mut source.take(obj.bytes - offset), &mut file)?;
+    file.sync_all()?;
+    ensure!(offset + n == obj.bytes, "interrupted GC transfer");
+    if let Err(e) = verify_object(&mut file, obj) {
+        file.set_len(0)?;
+        file.sync_all()?;
+        return Err(e);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bitcoin::{
+        Network, PublicKey,
+        secp256k1::{Secp256k1, SecretKey},
+    };
+    use std::io::Cursor;
+    use uuid::Uuid;
+
+    fn limits() -> Limits {
+        Limits {
+            disk_floor: 0,
+            memory_bytes: 256 << 20,
+            io_jobs: 1,
+            cpu_threads: 2,
+            safe_blocks: 6,
+        }
+    }
+    fn graph(id: u128, circuit: Digest) -> Graph {
+        let key = |x| {
+            PublicKey::new(SecretKey::from_slice(&[x; 32]).unwrap().public_key(&Secp256k1::new()))
+        };
+        Graph::new(
+            Some("regtest"),
+            Network::Regtest,
+            Uuid::from_u128(id),
+            key(1),
+            &[key(2)],
+            circuit,
+        )
+        .unwrap()
+    }
+    #[test]
+    fn capacity_busy_and_corrupt_partial() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = GcArtifactStore::new(dir.path().into(), limits()).unwrap();
+        let g = graph(1, [7; 32]);
+        let other = graph(2, [8; 32]);
+        let guard = store.reserve(&g, 1, 1).unwrap();
+        assert!(store.reserve(&g, 0, 0).is_err());
+        assert!(store.reserve(&other, 0, 0).is_err());
+        drop(guard);
+        assert!(store.reserve(&g, u64::MAX, 1).is_err());
+        assert!(store.reserve(&g, 1, u64::MAX).is_err());
+        let path = dir.path().join("interrupted");
+        let data = b"operator public artifact";
+        let obj = Object { bytes: data.len() as u64, hash: *blake3::hash(data).as_bytes() };
+        fs::write(&path, &data[..6]).unwrap();
+        let mut suffix_only = data.to_vec();
+        suffix_only[..6].fill(0);
+        resume(Cursor::new(suffix_only), &path, obj).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), data);
+        fs::write(&path, b"bad prefix").unwrap();
+        assert!(resume(Cursor::new(data), &path, obj).is_err());
+        assert_eq!(fs::metadata(path).unwrap().len(), 0);
+    }
+
+    #[cfg(feature = "mock-gc")]
+    #[test]
+    fn lifecycle() {
+        let Ok(stage) = std::env::var("STARK_GC_TEST_CHILD") else {
+            let dir = tempfile::tempdir().unwrap();
+            for stage in ["freeze", "sign", "partial", "reorg"] {
+                let status = std::process::Command::new(std::env::current_exe().unwrap())
+                    .env("BITCOIN_NETWORK", "regtest")
+                    .env("STARK_GC_TEST_CHILD", stage)
+                    .env("STARK_GC_TEST_DIR", dir.path())
+                    .args(["--exact", "gc_artifact_store::tests::lifecycle", "--nocapture"])
+                    .status()
+                    .unwrap();
+                // Abrupt exits exercise WAL recovery without running cleanup handlers.
+                assert_eq!(status.code(), Some(if stage == "reorg" { 0 } else { 42 }), "{stage}");
+            }
+            return;
+        };
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(
+            async {
+                use crate::utils::{AssertFreeze, StarkSigning};
+                use bitcoin::{OutPoint, Txid, hashes::Hash};
+                let dir = PathBuf::from(std::env::var_os("STARK_GC_TEST_DIR").unwrap());
+                let sender = GcArtifactStore::new(dir.join("public"), limits()).unwrap();
+                let receiver = GcArtifactStore::new(dir.join("receiver"), limits()).unwrap();
+                let public = [5; 96];
+                let tape = bitvm_lib::mock_gc::stark_tape(&public, true);
+                let circuit = Circuit::from_local_tape(&tape).unwrap();
+                let g = graph(9, circuit.id());
+                let master = [7; 32];
+                let m = sender.generate(&g, &circuit, &master).unwrap();
+                assert_eq!(m, sender.generate(&g, &circuit, &master).unwrap());
+                let source = sender.root.join(m.prefix());
+                for _ in 0..2 {
+                    receiver
+                        .receive(&g, circuit.layout(), &m, open_files(&source).unwrap())
+                        .unwrap();
+                }
+                let lock = m.statement.reject_hash;
+                receiver.verify(&g, &circuit, &m, m.commitment, lock, None).unwrap();
+                assert!(receiver.verify(&g, &circuit, &m, [0; 32], lock, None).is_err());
+                let db = store::create_local_db(&format!(
+                    "sqlite:{}?mode=rwc",
+                    dir.join("private.db").display()
+                ))
+                .await;
+                let signer =
+                    StarkSigning::new(&db, &sender, &g, &circuit, &m, m.commitment, lock).unwrap();
+                let (key, _) = bitvm_lib::operator::generate_commit_pubin_wots_key("test");
+                let output = OutPoint::new(Txid::all_zeros(), 0);
+                let (first, retry) = tokio::join!(
+                    signer.commit_pubin(&key, &public, output),
+                    signer.commit_pubin(&key, &public, output)
+                );
+                let commit = first.unwrap();
+                assert_eq!(commit, retry.unwrap());
+                let original = signer.pending(commit, &Default::default()).await.unwrap();
+                assert_eq!(original.len(), 1);
+                assert!(signer.pending(commit, &[output].into()).await.unwrap().is_empty());
+                assert!(signer.pending(commit, &Default::default()).await.unwrap() == original);
+                assert!(signer.commit_pubin(&key, &[6; 96], output).await.is_err());
+                let points = [1, 2].map(|vout| OutPoint::new(Txid::all_zeros(), vout));
+                let input = |proof| AssertFreeze {
+                    proof,
+                    tape: &tape,
+                    public: &public,
+                    outpoints: &points,
+                };
+                let wrong_public = [6; 96];
+                let wrong_tape = bitvm_lib::mock_gc::stark_tape(&wrong_public, true);
+                let wrong = AssertFreeze {
+                    proof: b"other",
+                    tape: &wrong_tape,
+                    public: &wrong_public,
+                    outpoints: &points,
+                };
+                assert!(signer.freeze_assert(wrong).await.is_err());
+                if stage == "freeze" {
+                    let scope = signer.freeze_assert(input(b"proof one")).await.unwrap();
+                    assert!(signer.pending(scope, &Default::default()).await.is_err());
+                    std::process::exit(42);
+                }
+                let scope = signer.sign_assert(&master).await.unwrap();
+                if stage == "sign" {
+                    std::process::exit(42);
+                }
+                assert!(signer.freeze_assert(input(b"new proof")).await.is_err());
+                let pending = signer.pending(scope, &Default::default()).await.unwrap();
+                let stacks: Vec<Vec<Vec<u8>>> =
+                    pending.iter().map(|s| bincode::deserialize(&s.witness).unwrap()).collect();
+                let snapshot = dir.join("witnesses");
+                if stage == "partial" {
+                    fs::write(snapshot, bincode::serialize(&stacks).unwrap()).unwrap();
+                    let missing = signer.pending(scope, &[points[0]].into()).await.unwrap();
+                    assert!(missing == pending[1..]);
+                    std::process::exit(42);
+                }
+                assert_eq!(fs::read(snapshot).unwrap(), bincode::serialize(&stacks).unwrap());
+                assert!(
+                    receiver
+                        .verify(&g, &circuit, &m, m.commitment, lock, Some(&stacks))
+                        .unwrap()
+                        .is_none()
+                );
+                assert!(signer.pending(scope, &points.into()).await.unwrap().is_empty());
+                assert!(signer.pending(scope, &Default::default()).await.unwrap() == pending);
+                let retention = |tip, recovery_pending| Retention {
+                    terminal: Some((Settlement::Take2, 100)),
+                    tip,
+                    challenge_until: 107,
+                    settled: true,
+                    recovery_pending,
+                };
+                assert!(!sender.reclaim(&g, retention(107, false)).unwrap());
+                assert!(!sender.reclaim(&g, retention(108, true)).unwrap());
+                let guard = sender.reserve(&g, 0, 0).unwrap();
+                assert!(sender.reclaim(&g, retention(108, false)).is_err());
+                drop(guard);
+                assert!(sender.reclaim(&g, retention(108, false)).unwrap());
+                assert!(!source.exists());
+                assert!(signer.freeze_assert(input(b"new proof")).await.is_err());
+                assert!(signer.pending(scope, &Default::default()).await.is_err());
+                assert!(db.frozen_wots(scope).await.unwrap().ready);
+                let json = receiver.root.join(m.prefix()).join("manifest.json");
+                fs::write(&json, b"{}").unwrap();
+                assert!(receiver.verify(&g, &circuit, &m, m.commitment, lock, None).is_err());
+                fs::write(json, serde_json::to_vec(&m).unwrap()).unwrap();
+                fs::write(receiver.root.join(m.prefix()).join(OBJECTS[2]), b"torn").unwrap();
+                assert!(receiver.verify(&g, &circuit, &m, m.commitment, lock, None).is_err());
+            },
+        )
+    }
+}

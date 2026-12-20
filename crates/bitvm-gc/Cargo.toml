@@ -27,6 +27,11 @@ verifiable-circuit-babe = { workspace = true }
 garbled-snark-verifier = { workspace = true }
 soldering-host = { workspace = true }
 rayon = { workspace = true }
+blake3.workspace = true
+p3-field.workspace = true
+p3-binary-field = { git = "https://github.com/ProjectZKM/Plonky3", rev = "c37bfaabd5aa3b90fe261c8ab1af2753490b5940" }
+# Only ZTAP bytes and the shared gate API cross the WHIR / Ziren field boundary.
+whir-gc = { git = "https://github.com/GOATNetwork/bitcoin-stark-verifier", rev = "82a7b505b668038704ef90ddca1bed2191863d14" }
 
 # Only needed by the compile-time `mock-gc` feature, to wrap the mocked soldered
 # output in a structurally-real `ZKMProofWithPublicValues` so the node's payload
@@ -41,6 +46,7 @@ clap = { workspace = true, features = ["derive"] }
 strum = { workspace = true, features = ["derive"] }
 
 [dev-dependencies]
+tempfile.workspace = true
 ark-crypto-primitives = { workspace = true }
 ark-ec = { workspace = true }
 esplora-client = { workspace = true }

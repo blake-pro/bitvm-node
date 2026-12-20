@@ -22,6 +22,8 @@
 //! testnet and useless as a security test.
 
 use crate::babe_adapter::StaticInputs;
+/// Use the normal M=1 adapter with a small ZTAP program on localnet.
+pub use crate::stark_gc::sample_tape as stark_tape;
 
 use std::collections::HashSet;
 
