@@ -22,6 +22,7 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+      - run: git submodule update --init third_party/bitvm-gc
 
       - name: Install Rust
         uses: actions-rs/toolchain@v1
@@ -43,7 +44,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libclang-18-dev
 
       - name: Build binarys
-        run: export BITCOIN_NETWORK=regtest && source ~/.zkm-toolchain/env && cd proof-builder-rpc && cargo build --release
+        run: export BITCOIN_NETWORK=regtest && source ~/.zkm-toolchain/env && source scripts/stark-env.sh && cd proof-builder-rpc && cargo build --locked --release
 
       - name: Extract version from Cargo.toml
         id: version

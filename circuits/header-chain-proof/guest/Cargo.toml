@@ -12,8 +12,7 @@ header-chain = { path = "../../crates/header-chain" }
 borsh = { version = "1.5.3", features = ["derive"] }
 
 # Ziren
-zkm-zkvm = { git = "https://github.com/ProjectZKM/Ziren", tag = "v2.0.0", features = ["verify"] }
-#zkm-zkvm = { path = "../../../Ziren/crates/zkvm/entrypoint", features = ["verify"] }
+zkm-zkvm = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8", features = ["verify", "blake3-public-values"] }
 
 # Statically turns off logging
 log = { version = "0.4", features = ["max_level_off", "release_max_level_off"] }
@@ -22,7 +21,3 @@ tracing = { version = "0.1", features = ["max_level_trace"] }
 bitcoin = { version = "0.32.6", features = ["serde", "rand", "secp-recovery"] }
 
 sha2 = "0.10.9"
-
-
-[features]
-imm-wrap-vk = ["zkm-zkvm/imm-wrap-vk", "header-chain/imm-wrap-vk"]

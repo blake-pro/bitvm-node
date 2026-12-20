@@ -4,6 +4,7 @@ edition = "2024"
 
 [workspace]
 resolver = "3"
+exclude = ["third_party/bitvm-gc", "crates/reth-prover-compat"]
 members = [
     "node",
     "proof-builder-rpc",
@@ -67,7 +68,7 @@ toml = "0.8"
 rand = "0.8.5"
 rand_chacha = { version = "0.3", default-features = false }
 dotenv = "0.15.0"
-blake3 = "=1.5.1"
+blake3 = "1.8.5"
 musig2 = { version = "0.1.0", features = ["serde", "rand"] }
 futures = "0.3.30"
 futures-util = "0.3.31"
@@ -92,30 +93,25 @@ zeroize = "1.8.1"
 
 bincode = "1.3.3"
 # Ziren
-zkm-build = { git = "https://github.com/ProjectZKM/Ziren", tag = "v2.0.0" }
-zkm-core-executor = { git = "https://github.com/ProjectZKM/Ziren", tag = "v2.0.0" }
-zkm-prover = { git = "https://github.com/ProjectZKM/Ziren", tag = "v2.0.0" }
-zkm-sdk = { git = "https://github.com/ProjectZKM/Ziren", tag = "v2.0.0" }
-zkm-cuda = { git = "https://github.com/ProjectZKM/Ziren", tag = "v2.0.0" }
-zkm-verifier = { git = "https://github.com/ProjectZKM/Ziren", tag = "v2.0.0" }
-zkm-primitives = { git = "https://github.com/ProjectZKM/Ziren", tag = "v2.0.0" }
-zkm-zkvm = { git = "https://github.com/ProjectZKM/Ziren", tag = "v2.0.0", features = ["verify"] }
-zkm-recursion-core = { git = "https://github.com/ProjectZKM/Ziren", tag = "v2.0.0" }
-zkm-pcs = { git = "https://github.com/ProjectZKM/Ziren", tag = "v2.0.0" }
+zkm-build = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8" }
+zkm-core-executor = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8" }
+zkm-prover = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8" }
+zkm-sdk = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8" }
+zkm-cuda = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8" }
+zkm-verifier = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8", default-features = false, features = ["std", "dummy-vk-map"] }
+zkm-primitives = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8" }
+zkm-zkvm = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8", features = ["verify"] }
+zkm-recursion-core = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8" }
+zkm-pcs = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8" }
 # Must match Ziren's own Plonky3 spec exactly, or the field types differ from Ziren's.
-p3-bn254-fr = { git = "https://github.com/ProjectZKM/Plonky3", package = "p3-bn254" }
-p3-field = { git = "https://github.com/ProjectZKM/Plonky3" }
+p3-bn254-fr = { git = "https://github.com/ProjectZKM/Plonky3", rev = "c37bfaabd5aa3b90fe261c8ab1af2753490b5940", package = "p3-bn254" }
+p3-field = { git = "https://github.com/ProjectZKM/Plonky3", rev = "c37bfaabd5aa3b90fe261c8ab1af2753490b5940" }
 
-#zkm-build = { path = "../Ziren/crates/build" }
-#zkm-core-executor = { path = "../Ziren/crates/core/executor" }
-#zkm-prover = { path = "../Ziren/crates/prover" }
-#zkm-sdk = { path = "../Ziren/crates/sdk" }
-#zkm-verifier = { path = "../Ziren/crates/verifier" }
 
 bitvm-lib = { package = "bitvm-gc", path = "crates/bitvm-gc" }
-verifiable-circuit-babe = { git = "https://github.com/GOATNetwork/bitvm-gc", features = ["aes"] }
-garbled-snark-verifier = { git = "https://github.com/GOATNetwork/bitvm-gc", features = ["_aes"] }
-soldering-host = { git = "https://github.com/GOATNetwork/bitvm-gc", features = ["aes"] }
+verifiable-circuit-babe = { git = "https://github.com/GOATNetwork/bitvm-gc", rev = "ff134eb6b4deaa9795c6ac84ce4ab027dfb48e5a", default-features = false, features = ["blake3"] }
+garbled-snark-verifier = { git = "https://github.com/GOATNetwork/bitvm-gc", rev = "ff134eb6b4deaa9795c6ac84ce4ab027dfb48e5a", features = ["_blake3"] }
+soldering-host = { git = "https://github.com/GOATNetwork/bitvm-gc", rev = "ff134eb6b4deaa9795c6ac84ce4ab027dfb48e5a", default-features = false, features = ["blake3"] }
 
 #verifiable-circuit-babe = { path = "../bitvm-gc/verifiable-circuit-babe"}
 #garbled-snark-verifier = { path = "../bitvm-gc/garbled-snark-verifier"}
@@ -202,3 +198,15 @@ rust.unreachable_pub = "warn"
 rust.unused_must_use = "deny"
 rust.rust_2018_idioms = { level = "deny", priority = -1 }
 rustdoc.all = "warn"
+
+[patch."https://github.com/ProjectZKM/Ziren"]
+zkm-sdk = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8" }
+zkm-prover = { path = "crates/reth-prover-compat" }
+zkm-core-executor = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8" }
+zkm-build = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8" }
+zkm-verifier = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8" }
+zkm-zkvm = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8" }
+zkm-lib = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8" }
+
+[patch."https://github.com/GOATNetwork/bitvm-gc"]
+garbled-snark-verifier = { path = "third_party/bitvm-gc/garbled-snark-verifier" }

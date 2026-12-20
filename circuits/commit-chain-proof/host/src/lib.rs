@@ -1,22 +1,17 @@
 use bitcoin::{Network, Txid, hashes::Hash, secp256k1::PublicKey};
 use client::btc_chain::BTCClient;
 use commit_chain::*;
+use proof_builder::ProverClient;
 use proof_builder::{LongRunning, ProofBuilder, ProofRequest};
 use std::str::FromStr;
-use zkm_sdk::{
-    HashableKey, ProverClient, ZKM_CIRCUIT_VERSION, ZKMProofKind, ZKMProofWithPublicValues,
-    ZKMStdin, include_elf,
-};
+use zkm_sdk::poseidon2::{HashableKey, ProofWithPublicValues as ZKMProofWithPublicValues};
+use zkm_sdk::{ZKM_CIRCUIT_VERSION, ZKMStdin, include_elf};
 
-use sha2::{Digest, Sha256};
-use std::sync::{Arc, OnceLock};
-static ELF_ID: OnceLock<String> = OnceLock::new();
 use anyhow::Context;
+use std::sync::Arc;
 
 /// A program that aggregates the proofs of the simple program.
 pub const COMMIT_CHAIN: &[u8] = include_elf!("commit-chain-guest");
-
-use std::fs;
 
 use clap::Parser;
 
@@ -163,14 +158,14 @@ pub async fn fetch_commit_chain(
 /// A program that aggregates the proofs of the simple program.
 pub struct CommitChainProofBuilder {
     client: Arc<ProverClient>,
-    proving_key: zkm_sdk::ZKMProvingKey,
-    verifying_key: zkm_sdk::ZKMVerifyingKey,
+    proving_key: zkm_sdk::poseidon2::ZKMProvingKey,
+    verifying_key: zkm_sdk::poseidon2::ZKMVerifyingKey,
 }
 
 impl CommitChainProofBuilder {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
-        Self::with_client(Arc::new(ProverClient::new()))
+        Self::with_client(Arc::new(ProverClient::from_env()))
     }
 
     /// Sets the program up on a prover client that other builders may share.
@@ -181,15 +176,17 @@ impl CommitChainProofBuilder {
 }
 
 impl ProofBuilder for CommitChainProofBuilder {
-    fn client(&self) -> &zkm_sdk::ProverClient {
+    type Proof = ZKMProofWithPublicValues;
+
+    fn client(&self) -> &ProverClient {
         &self.client
     }
 
-    fn pk(&self) -> &zkm_sdk::ZKMProvingKey {
+    fn pk(&self) -> &zkm_sdk::poseidon2::ZKMProvingKey {
         &self.proving_key
     }
 
-    fn vk(&self) -> &zkm_sdk::ZKMVerifyingKey {
+    fn vk(&self) -> &zkm_sdk::poseidon2::ZKMVerifyingKey {
         &self.verifying_key
     }
 
@@ -207,47 +204,30 @@ impl ProofBuilder for CommitChainProofBuilder {
             anyhow::bail!("Invalid proof request type");
         };
 
-        //let mut zkm_vk_hash = self.verifying_key.hash_u32();
         // Genesis replay deliberately skips every predecessor proof sidecar.
-        let prev_receipt = if *init_input {
-            None
+        let mut stdin = ZKMStdin::new();
+        let (prev_proof, zkm_proof, zkm_public_values, zkm_vk_hash, zkm_version) = if *init_input {
+            (
+                CommitChainPrevProofType::GenesisBlock,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                ZKM_CIRCUIT_VERSION.into(),
+            )
         } else {
-            let public_inputs = fs::read(format!("{}.public_inputs.bin", input_proof))
-                .context("Read public input")?;
-            //let prev: CommitChainCircuitOutput = serde_json::from_slice(&public_inputs).unwrap();
-            Some(public_inputs)
+            let proof =
+                proof_builder::chain_proof::ChainProof::read_for_guest(input_proof, &mut stdin)?;
+            let prev_proof = classify_commit_chain_output(&proof.zkm_public_values)
+                .map_err(anyhow::Error::msg)?;
+            (
+                prev_proof,
+                proof.zkm_proof,
+                proof.zkm_public_values,
+                proof.zkm_vk_hash,
+                proof.zkm_version,
+            )
         };
         let self_program_id = self.program_id()?;
-        let (prev_proof, zkm_proof, zkm_public_values, zkm_vk_hash, zkm_version) =
-            match prev_receipt.clone() {
-                Some(public_inputs) => {
-                    let proof_bytes =
-                        fs::read(input_proof).context("Failed to read input proof file")?;
-                    let zkm_vk_hash =
-                        fs::read(format!("{}.vk_hash.bin", input_proof)).context("Read vk hash")?;
-                    let version_path = format!("{input_proof}.zkm_version.bin");
-                    let zkm_version = fs::read(&version_path)
-                        .with_context(|| {
-                            format!("failed to read zkm_version file '{version_path}'")
-                        })
-                        .and_then(|raw_zkm_version| {
-                            String::from_utf8(raw_zkm_version).with_context(|| {
-                                format!("invalid UTF-8 in zkm_version file '{version_path}'")
-                            })
-                        })?;
-                    let prev_proof =
-                        classify_commit_chain_output(&public_inputs).map_err(anyhow::Error::msg)?;
-                    (prev_proof, proof_bytes, public_inputs, zkm_vk_hash.to_vec(), zkm_version)
-                }
-                None => (
-                    CommitChainPrevProofType::GenesisBlock,
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    ZKM_CIRCUIT_VERSION.into(),
-                ),
-            };
-
         let input: CommitChainCircuitInput = CommitChainCircuitInput {
             zkm_vk_hash,
             zkm_version,
@@ -258,30 +238,12 @@ impl ProofBuilder for CommitChainProofBuilder {
             zkm_public_values,
         };
 
-        //let output = commit_chain_circuit(input.clone());
-        //tracing::info!("Commit chain circuit output: {:?}", output);
         // Generate the proofs.
         let (proof, cycles, proving_time) = tracing::info_span!("generate proof").in_scope(
             || -> anyhow::Result<(ZKMProofWithPublicValues, u64, f32)> {
-                let mut stdin = ZKMStdin::new();
                 stdin.write(&input);
 
-                let elf_id = if ELF_ID.get().is_none() {
-                    ELF_ID
-                        .set(hex::encode(Sha256::digest(&self.proving_key.elf)))
-                        .map_err(anyhow::Error::msg)?;
-                    None
-                } else {
-                    Some(ELF_ID.get().unwrap().clone())
-                };
-                tracing::info!("elf id: {:?}", elf_id);
-                proof_builder::prove_timed(
-                    &self.client,
-                    &self.proving_key,
-                    &stdin,
-                    ZKMProofKind::Groth16,
-                    elf_id,
-                )
+                proof_builder::prove_timed(&self.client, &self.proving_key, &stdin)
             },
         )?;
 
@@ -305,14 +267,6 @@ impl ProofBuilder for CommitChainProofBuilder {
         let ProofRequest::CommitChainProofRequest { output_proof, commits, .. } = ctx else {
             anyhow::bail!("Invalid commit chain input");
         };
-        //fs::write(&output_proof, bincode::serialize(&proof)?)?;
-        //let public_value_hex = hex::encode(proof.public_values.as_slice());
-        //let proof_size = proof.bytes().len();
-        //fs::write(&format!("{}.vk", output_proof), bincode::serialize(&self.verifying_key)?)?;
-        //fs::write(&format!("{}.in", output_proof), input)?;
-        //tracing::info!("Generate proof successfully, proof: {:?}", proof);
-        //Ok((public_value_hex, proof_size))
-
         let proof_bytes = proof.bytes()?;
         let proof_size = proof_bytes.len();
         let latest_commit = commits.last().context("commit proof input must be non-empty")?;
@@ -326,6 +280,7 @@ impl ProofBuilder for CommitChainProofBuilder {
             &[
                 (".public_inputs.bin", public_values.as_slice()),
                 (".vk_hash.bin", vk_hash.as_bytes()),
+                (".vk.bin", &bincode::serialize(&self.verifying_key)?),
                 (".zkm_version.bin", proof.zkm_version.as_bytes()),
                 (".commits", latest_commits.as_slice()),
             ],

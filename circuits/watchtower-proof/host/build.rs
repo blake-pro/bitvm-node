@@ -1,5 +1,6 @@
-use zkm_build::build_program;
+use zkm_build::{BuildArgs, build_program_with_args};
 
 fn main() {
-    build_program("../guest");
+    println!("cargo:rerun-if-env-changed=BITVM_COMPRESSED_COMMIT_PROGRAM_ID");
+    build_program_with_args("../guest", BuildArgs { locked: true, ..Default::default() });
 }

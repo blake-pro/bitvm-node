@@ -17,8 +17,9 @@ rand.workspace = true
 
 # Ziren
 zkm-sdk.workspace = true
+zkm-cuda.workspace = true
 #zkm-prover.workspace = true
-#zkm-verifier.workspace = true
+zkm-verifier.workspace = true
 verifier.workspace = true
 strum = { workspace = true, features = ["derive"] }
 
@@ -30,6 +31,11 @@ state-chain.workspace = true
 bitcoin = { workspace = true }
 
 [dev-dependencies]
+p3-field.workspace = true
+zkm-pcs.workspace = true
+zkm-prover.workspace = true
+blake3.workspace = true
+bitcoin-light-client-circuit.workspace = true
 tempfile.workspace = true
 
 [lints]

@@ -10,7 +10,7 @@ path = "src/main.rs"
 [dependencies]
 zkm-sdk = { workspace = true }
 zkm-cuda = { workspace = true }
-zkm-primitives = { workspace = true }
+verifier.workspace = true
 clap = { workspace = true }
 futures = { workspace = true }
 dotenv = { workspace = true }

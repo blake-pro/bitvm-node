@@ -15,8 +15,6 @@ guest-executor = { workspace = true }
 # Ziren
 verifier = { workspace = true }
 zkm-zkvm = { workspace = true }
-#zkm-verifier = { path = "../../../Ziren/crates/verifier" }
-#zkm-zkvm = { path = "../../../Ziren/crates/zkvm/entrypoint", features = ["verify"] }
 
 # Statically turns off logging
 tracing = { workspace = true, features = ["max_level_trace"] }
@@ -39,10 +37,6 @@ tendermint = { git = "https://github.com/ProjectZKM/tendermint-rs", branch = "pa
 tendermint-light-client-verifier = { git = "https://github.com/ProjectZKM/tendermint-rs", branch = "patch-0.40.3", default-features = false, features = [
     "rust-crypto",
 ] }
-
-[features]
-imm-wrap-vk = ["verifier/imm-wrap-vk"]
-
 
 [dev-dependencies]
 rand = "0.8.5"

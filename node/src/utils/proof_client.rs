@@ -739,12 +739,13 @@ mod commit_pubin_tests {
         assert_eq!(outputs.constant, [0x22; 32]);
         assert_eq!(outputs.included_watchtowers, [0x33; 32]);
 
-        let public_inputs: PublicInputs = zkm_verifier::load_ark_public_inputs_from_bytes(
-            &[0u8; 32],
-            &zkm_verifier::hash_public_inputs(&pubin),
-            &VK_ROOT_BYTES,
-        )
-        .into();
+        let mut digest = zkm_sdk::ZKMPublicValues::from(&pubin).hash_blake3();
+        assert_eq!(digest, *blake3::hash(&pubin).as_bytes());
+        // Only the legacy graph's BN254 input truncates the full STARK digest.
+        digest[0] &= 0x1f;
+        let public_inputs: PublicInputs =
+            zkm_verifier::load_ark_public_inputs_from_bytes(&[0u8; 32], &digest, &VK_ROOT_BYTES)
+                .into();
         let dynamic_input = operator_assert_dynamic_input(&public_inputs).unwrap();
         assert_eq!(
             operator_static_inputs(&public_inputs).unwrap(),

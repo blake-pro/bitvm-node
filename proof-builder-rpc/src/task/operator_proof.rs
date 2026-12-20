@@ -17,7 +17,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
 use util::hex_parse;
-use zkm_sdk::HashableKey;
+use zkm_sdk::poseidon2::HashableKey;
 
 use crate::api::metrics_service::{ApiMetricsState, OPERATOR_PROOF};
 

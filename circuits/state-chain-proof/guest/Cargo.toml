@@ -10,15 +10,10 @@ bincode = "1.3.3"
 state-chain = { path = "../../crates/state-chain" }
 
 # Ziren
-zkm-zkvm = { git = "https://github.com/ProjectZKM/Ziren", tag = "v2.0.0", features = ["verify"] }
-#zkm-zkvm = { path = "../../../Ziren/crates/zkvm/entrypoint", features = ["verify"] }
+zkm-zkvm = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8", features = ["verify", "blake3-public-values"] }
 
 # Statically turns off logging
 tracing = { version = "0.1", features = ["max_level_trace"] }
 
 alloy-primitives = { version = "1.0.0", default-features = false, features = ["sha3-keccak", "map-foldhash", "serde"] }
 sha2 = "0.10.9"
-
-
-[features]
-imm-wrap-vk = ["zkm-zkvm/imm-wrap-vk", "state-chain/imm-wrap-vk"]

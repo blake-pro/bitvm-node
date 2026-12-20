@@ -39,6 +39,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - run: git submodule update --init third_party/bitvm-gc
       - uses: actions-rs/toolchain@v1
         timeout-minutes: 30
         with:
@@ -54,6 +55,7 @@ jobs:
         with:
           command: fmt
           args: --all -- --check
+      - run: cargo fmt --manifest-path circuits/Cargo.toml --all -- --check
   clippy:
     name: Clippy
     # Keep Ziren's generated FFI layouts on the tested LLVM 18 environment.
@@ -62,6 +64,7 @@ jobs:
       LIBCLANG_PATH: /usr/lib/llvm-18/lib
     steps:
       - uses: actions/checkout@v5
+      - run: git submodule update --init third_party/bitvm-gc
       - uses: actions-rs/toolchain@v1
         timeout-minutes: 30
         with:
@@ -75,7 +78,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libclang-18-dev
       - run: |
           source ~/.zkm-toolchain/env
-          cargo clippy --all-targets --features rpc-debug-endpoints -- -D warnings
+          source scripts/stark-env.sh
+          cargo check --locked --workspace --all-targets
+          cargo clippy --locked --all-targets --features rpc-debug-endpoints -- -D warnings
   test:
     name: Cargo Test
     runs-on: ubuntu-24.04
@@ -83,6 +88,7 @@ jobs:
       LIBCLANG_PATH: /usr/lib/llvm-18/lib
     steps:
       - uses: actions/checkout@v5
+      - run: git submodule update --init third_party/bitvm-gc
       - name: Install Ziren toolchain
         uses: ./.github/actions/install-ziren
       - name: Install Dependencies
@@ -93,4 +99,5 @@ jobs:
         run: |
           set -e
           source ~/.zkm-toolchain/env
-          cargo test -r --all --all-targets --features rpc-debug-endpoints
+          source scripts/stark-env.sh
+          cargo test --locked -r --all --all-targets --features rpc-debug-endpoints

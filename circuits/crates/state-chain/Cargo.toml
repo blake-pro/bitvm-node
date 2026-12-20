@@ -16,8 +16,6 @@ header-chain = { path = "../header-chain" }
 verifier = { workspace = true }
 zkm-zkvm = { workspace = true }
 zkm-primitives = { workspace = true }
-#zkm-verifier = { path = "../../../Ziren/crates/verifier" }
-#zkm-zkvm = { path = "../../../Ziren/crates/zkvm/entrypoint", features = ["verify"] }
 
 # Statically turns off logging
 tracing = { workspace = true, features = ["max_level_trace"] }
@@ -43,9 +41,6 @@ tendermint-light-client-verifier = { git = "https://github.com/ProjectZKM/tender
     "rust-crypto",
 ] }
 
-[features]
-imm-wrap-vk = ["verifier/imm-wrap-vk", "header-chain/imm-wrap-vk"]
-
 #pbjson = "0.8"
 
 [dev-dependencies]
@@ -53,7 +48,6 @@ rand = "0.8.5"
 serde_json = "1.0"
 borsh = { version = "1.5.3", features = ["derive"] }
 blake3 = "1.6.1"
-#zkm-sdk = { git = "https://github.com/ProjectZKM/Ziren" }
 
 [build-dependencies]
 prost-build = "0.13"

@@ -8,11 +8,16 @@ use std::fs;
 use std::sync::Arc;
 use strum::{Display, EnumString};
 use thiserror::Error;
-use zkm_sdk::{HashableKey, ProverClient, ZKM_CIRCUIT_VERSION, ZKMProofWithPublicValues};
-use zkm_sdk::{Prover, ZKMProofKind, ZKMProvingKey, ZKMStdin, ZKMVerifyingKey};
+use zkm_sdk::poseidon2::{
+    HashableKey, ProofWithPublicValues as ZKMProofWithPublicValues, ZKMProvingKey, ZKMVerifyingKey,
+};
+use zkm_sdk::{ZKM_CIRCUIT_VERSION, ZKMStdin};
+mod prover;
+pub use prover::ProverClient;
 
 pub mod api_auth;
 pub mod artifacts;
+pub mod chain_proof;
 pub mod headers;
 
 // Every variant carries a batch of inputs; the request is built once per proof.
@@ -92,6 +97,7 @@ pub enum ProofError {
 }
 
 pub trait ProofBuilder {
+    type Proof;
     fn client(&self) -> &ProverClient;
     fn pk(&self) -> &ZKMProvingKey;
     fn vk(&self) -> &ZKMVerifyingKey;
@@ -102,17 +108,14 @@ pub trait ProofBuilder {
             .map_err(anyhow::Error::msg)
     }
 
-    fn build_proof(
-        &self,
-        ctx: &ProofRequest,
-    ) -> Result<(Vec<u8>, ZKMProofWithPublicValues, u64, f32)>;
+    fn build_proof(&self, ctx: &ProofRequest) -> Result<(Vec<u8>, Self::Proof, u64, f32)>;
 
     fn save_proof(
         &self,
         ctx: &ProofRequest,
         input: &[u8],
         cycles: u64,
-        proof: ZKMProofWithPublicValues,
+        proof: Self::Proof,
     ) -> anyhow::Result<(String, usize)>;
 
     fn name() -> String;
@@ -139,7 +142,7 @@ impl ProverCallError {
     /// the input, so proving it again cannot succeed.
     pub fn guest_check(&self) -> impl FnOnce() -> Result<()> + Send + 'static {
         let (client, elf, stdin) = (self.client.clone(), self.elf.clone(), self.stdin.clone());
-        move || client.execute(&elf, &stdin).run().map(|_| ())
+        move || client.cpu.execute(&elf, &stdin).map(|_| ())
     }
 }
 
@@ -159,23 +162,18 @@ impl std::error::Error for ProverCallError {}
 
 /// Proves `stdin` and returns the proof, its cycles, and its execution time in
 /// milliseconds: the prover's own measurement when it reports one (the GPU server's
-/// `prove_ms`), otherwise the wall time of the prove call. Transfers and the CPU
-/// Groth16 wrap are excluded from the GPU measurement.
+/// `prove_ms`), otherwise the wall time of the prove call.
 ///
 /// A failing or panicking prover call returns a [`ProverCallError`].
 pub fn prove_timed(
     client: &Arc<ProverClient>,
     pk: &ZKMProvingKey,
     stdin: &ZKMStdin,
-    kind: ZKMProofKind,
-    elf_id: Option<String>,
 ) -> Result<(ZKMProofWithPublicValues, u64, f32)> {
     // Discard a measurement left by an earlier call on this client.
     let _ = client.take_prove_ms();
     let started = std::time::Instant::now();
-    let call = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        client.prove_with_cycles(pk, stdin, kind, elf_id)
-    }));
+    let call = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| client.prove(pk, stdin)));
     let error = match call {
         Ok(Ok((proof, cycles))) => {
             let wall_ms = started.elapsed().as_secs_f32() * 1000.0;
@@ -310,27 +308,25 @@ pub struct ProofData {
 }
 
 impl ProofData {
-    pub fn load_proof_data(path: &str, proof_type: ProofType) -> Self {
-        let mut proof_data = ProofData::default();
+    /// Read the entire published artifact and reject incomplete sidecars.
+    pub fn load_proof_data(path: &str, proof_type: ProofType) -> Result<Self> {
+        let proof = fs::read(path)?;
+        let public_inputs = fs::read(format!("{path}.public_inputs.bin"))?;
+        let vk = fs::read_to_string(format!("{path}.vk_hash.bin"))?;
+        let zkm_version = fs::read_to_string(format!("{path}.zkm_version.bin"))?;
+        verifier::program_id(vk.as_bytes(), &zkm_version).map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(!proof.is_empty(), "empty proof");
         match proof_type {
-            ProofType::HeaderChain
-            | ProofType::CommitChain
-            | ProofType::StateChain
-            | ProofType::Watchtower
-            | ProofType::Operator => {
-                proof_data.proof = fs::read(path).unwrap_or_default();
-                proof_data.public_inputs =
-                    fs::read(format!("{path}.public_inputs.bin")).unwrap_or_default();
-                proof_data.vk =
-                    String::from_utf8(fs::read(format!("{path}.vk_hash.bin")).unwrap_or_default())
-                        .unwrap_or_default();
-                proof_data.zkm_version = String::from_utf8(
-                    fs::read(format!("{path}.zkm_version.bin")).unwrap_or_default(),
-                )
-                .unwrap_or_default();
+            ProofType::Operator => {
+                anyhow::ensure!(public_inputs.len() == 96, "invalid Operator output")
             }
+            ProofType::Watchtower => {
+                anyhow::ensure!(public_inputs.len() == 68, "invalid Watchtower output");
+                zkm_sdk::poseidon2::decode_compressed(&proof)?;
+            }
+            _ => {}
         }
-        proof_data
+        Ok(Self { proof, public_inputs, vk, zkm_version })
     }
 }
 

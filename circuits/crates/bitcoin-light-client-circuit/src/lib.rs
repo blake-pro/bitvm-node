@@ -1,8 +1,10 @@
 mod signature;
 mod utils;
+pub mod watchtower_envelope;
 use alloy_primitives::U32;
 pub use signature::*;
 pub use utils::*;
+pub use watchtower_envelope::*;
 
 use alloy_primitives::U256;
 use bitcoin::Block;
@@ -10,7 +12,7 @@ use bitcoin::hashes::{Hash, HashEngine, sha256};
 use commit_chain::{
     AuthorizedProgramIds, CommitChainCircuitInput, CommitChainCircuitOutput,
     commit_chain_commitment_digest, decode_commit_chain_circuit_output,
-    extract_commit_chain_commitment, extract_data_from_commitment_outputs, sequencer_hash,
+    extract_commit_chain_commitment, sequencer_hash,
 };
 use header_chain::{
     BitcoinMerkleTree, BlockHeaderCircuitOutput, CircuitBlockHeader, CircuitTransaction,
@@ -21,10 +23,10 @@ use state_chain::{
 };
 use zkm_primitives::io::ZKMPublicValues;
 
-use bitcoin::{Transaction, secp256k1::XOnlyPublicKey};
+use bitcoin::Transaction;
 pub use guest_executor::io::EthClientExecutorInput;
 use serde::{Deserialize, Serialize};
-use verifier::verify_groth16_proof;
+use verifier::verify_chain_proof;
 
 pub const GRAPH_ID_SIZE: usize = 16;
 pub const PROOF_SIZE: usize = 260;
@@ -35,11 +37,20 @@ pub const VK_HASH_SIZE: usize = 66;
 pub const TOTAL_WORK_SIZE: usize = 32;
 pub const CONSENSUS_BLOCK_HEIGHT_SIZE: usize = 4;
 
-// 0xf89ae3b85dd85a006c6a71be3e136eb7e416edb4a3e2d8b98f4e976d04a1cca4
-pub const ROOT_COMMIT_PROGRAM_ID: verifier::ProgramId = [
-    248, 154, 227, 184, 93, 216, 90, 0, 108, 106, 113, 190, 62, 19, 110, 183, 228, 22, 237, 180,
-    163, 226, 216, 185, 143, 78, 151, 109, 4, 161, 204, 164,
-];
+/// Bind the Commit guest independently of the proof supplied by the Operator.
+fn root_commit_program_id() -> verifier::ProgramId {
+    let mut id = [0; 32];
+    #[cfg(target_os = "zkvm")]
+    let pinned = env!(
+        "BITVM_COMPRESSED_COMMIT_PROGRAM_ID",
+        "build the Commit guest and export its ProgramId first"
+    );
+    #[cfg(not(target_os = "zkvm"))]
+    let pinned =
+        std::env::var("BITVM_COMPRESSED_COMMIT_PROGRAM_ID").expect("missing Commit ProgramId");
+    hex::decode_to_slice(pinned, &mut id).expect("invalid Commit ProgramId");
+    id
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchtowerPublicOutputs {
@@ -89,14 +100,6 @@ pub struct OperatorPublicOutputs {
     pub btc_best_block_hash: [u8; 32],
     pub constant: [u8; 32],
     pub included_watchtowers: [u8; 32],
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IndexedWatchtowerChallenge {
-    pub node_index: u16,
-    pub spv: SPV,
-    /// One full previous transaction per challenge input, in input order.
-    pub previous_transactions: Vec<Transaction>,
 }
 
 /// Bind every sighash prevout to the txid/vout committed by the spending transaction.
@@ -149,7 +152,7 @@ fn checked_history_root(
 ///
 /// `root_commit_program_id` is the pinned anchor; it is the only identity here that does not
 /// come from the proofs being checked, so it is asserted before anything reads the
-/// Commit-chain output. See [`ROOT_COMMIT_PROGRAM_ID`].
+/// Commit-chain output. See [`root_commit_program_id`].
 #[allow(clippy::too_many_arguments)]
 fn verify_commitment_authorization(
     commit_chain_output: &CommitChainCircuitOutput,
@@ -233,7 +236,7 @@ pub fn watch_longest_chain(
     //   * Check both latest_sequencer_commit_txid and genesis_sequencer_commit_txid are in all_sequencer_commit_txids (which is a private input)
     //   * Check latest_sequencer_commit_txid is derived from genesis_sequencer_commit_txid
     // verify the commit chain proof
-    let commit_program_id = verify_groth16_proof(
+    let commit_program_id = verify_chain_proof(
         &commit_chain.zkm_proof,
         &commit_chain.zkm_public_values,
         &commit_chain.zkm_vk_hash,
@@ -250,7 +253,7 @@ pub fn watch_longest_chain(
 
     println!("header chain: applying: {}", header_chain.block_headers.len());
     // verify header_chain is valid
-    let header_program_id = verify_groth16_proof(
+    let header_program_id = verify_chain_proof(
         &header_chain.zkm_proof,
         &header_chain.zkm_public_values,
         &header_chain.zkm_vk_hash,
@@ -269,7 +272,7 @@ pub fn watch_longest_chain(
         .verify(&btc_header_chain_output.chain_state.block_hashes_mmr)
         .expect("sequencer commitment SPV verification failed");
 
-    let state_program_id = verify_groth16_proof(
+    let state_program_id = verify_chain_proof(
         &state_chain.zkm_proof,
         &state_chain.zkm_public_values,
         &state_chain.zkm_vk_hash,
@@ -297,7 +300,7 @@ pub fn watch_longest_chain(
             header_program_id,
             state_program_id,
             commit_program_id,
-            ROOT_COMMIT_PROGRAM_ID,
+            root_commit_program_id(),
             sequencer_set_hash,
         );
     } else {
@@ -387,7 +390,7 @@ pub fn propose_longest_chain(
 
     watchtower_challenge_init_txid: [u8; 32],
     watchtower_challenge_init_txn: Option<Transaction>,
-    watchtower_challenges: Vec<IndexedWatchtowerChallenge>,
+    watchtower_challenges: Vec<IndexedWatchtowerStarkChallenge>,
     graph_watchtower_xonly_public_keys: &[[u8; 32]],
 
     operator_header_chain: HeaderChainCircuitInput,
@@ -398,7 +401,7 @@ pub fn propose_longest_chain(
 ) -> ([u8; 32], [u8; 32], [u8; 32]) {
     // verify operator_latest_sequencer_commit_txid is valid, and on operator head chain
     //   * Check operator_latest_sequencer_commit_txid is derived from genesis_sequencer_commit_txid
-    let commit_program_id = verify_groth16_proof(
+    let commit_program_id = verify_chain_proof(
         &commit_chain.zkm_proof,
         &commit_chain.zkm_public_values,
         &commit_chain.zkm_vk_hash,
@@ -417,7 +420,7 @@ pub fn propose_longest_chain(
 
     // https://github.com/KSlashh/BitVM/blob/v2/goat/src/transactions/watchtower_challenge.rs#L128
     // verify operator_header_chain is valid
-    let header_program_id = verify_groth16_proof(
+    let header_program_id = verify_chain_proof(
         &operator_header_chain.zkm_proof,
         &operator_header_chain.zkm_public_values,
         &operator_header_chain.zkm_vk_hash,
@@ -438,7 +441,7 @@ pub fn propose_longest_chain(
         .expect("sequencer commitment SPV verification failed");
 
     println!("verify el block");
-    let state_program_id = verify_groth16_proof(
+    let state_program_id = verify_chain_proof(
         &state_chain.zkm_proof,
         &state_chain.zkm_public_values,
         &state_chain.zkm_vk_hash,
@@ -467,7 +470,7 @@ pub fn propose_longest_chain(
                 header_program_id,
                 state_program_id,
                 commit_program_id,
-                ROOT_COMMIT_PROGRAM_ID,
+                root_commit_program_id(),
                 sequencer_set_hash,
             )
         } else {
@@ -476,94 +479,21 @@ pub fn propose_longest_chain(
     assert_eq!(commit_sequencer_set_hash, expected_seqeuencer_set_hash);
 
     let included_watchtowers_bits = u256_to_le_bits(included_watchtowers);
-    let challenge_indices =
-        watchtower_challenges.iter().map(|challenge| challenge.node_index).collect::<Vec<_>>();
-    validate_watchtower_challenge_indices(
+    verify_watchtower_stark_challenges(
         &included_watchtowers_bits,
-        graph_watchtower_xonly_public_keys.len(),
-        &challenge_indices,
-    )
-    .expect("invalid indexed watchtower challenges");
-
-    let watchtower_challenge_init_txn = checked_challenge_init_transaction(
+        &watchtower_challenges,
+        &btc_header_chain_output.chain_state.block_hashes_mmr,
+        btc_header_chain_output.chain_state.block_height,
         watchtower_challenge_init_txid,
         watchtower_challenge_init_txn.as_ref(),
-        !watchtower_challenges.is_empty(),
-    );
-    for challenge in &watchtower_challenges {
-        let i = challenge.node_index as usize;
-        let challenge_height = challenge
-            .spv
-            .verify(&btc_header_chain_output.chain_state.block_hashes_mmr)
-            .expect("watchtower challenge SPV verification failed");
-        assert!(
-            challenge_height <= btc_header_chain_output.chain_state.block_height,
-            "challenge height exceeds authenticated header chain"
-        );
-
-        let tx = &challenge.spv.transaction.0;
-        let expected_vout = u32::from(challenge.node_index) * 2;
-        let expected_outpoint = bitcoin::OutPoint {
-            txid: bitcoin::Txid::from_byte_array(watchtower_challenge_init_txid),
-            vout: expected_vout,
-        };
-        let input_index = tx
-            .input
-            .iter()
-            .position(|input| input.previous_output == expected_outpoint)
-            .expect("watchtower challenge must spend its connector");
-        let prev_outs = checked_transaction_prevouts(tx, &challenge.previous_transactions)
-            .expect("invalid watchtower challenge previous transactions");
-
-        let prev_out = watchtower_challenge_init_txn
-            .expect("watchtower challenge init transaction is required")
-            .output
-            .get(expected_vout as usize)
-            .expect("watchtower challenge prevout is missing");
-        let xonly = XOnlyPublicKey::from_slice(&graph_watchtower_xonly_public_keys[i])
-            .expect("invalid graph watchtower x-only key");
-        let script = bitcoin::blockdata::script::Builder::new()
-            .push_x_only_key(&xonly)
-            .push_opcode(bitcoin::opcodes::all::OP_CHECKSIG)
-            .into_script();
-        assert_eq!(&prev_outs[input_index], prev_out, "watchtower challenge prevout mismatch");
-        verify_taproot_leaf_schnorr_signature(&script, tx, input_index, &prev_outs, &xonly)
-            .expect("watchtower challenge signature verification failed");
-
-        let Ok(commitment) = extract_data_from_commitment_outputs(&tx.output) else {
-            continue;
-        };
-        let Ok((
-            parsed_graph_id,
-            proof,
-            public_values,
-            vk,
-            watchtower_total_work,
-            watchtower_consensus_block_height,
-            watchtower_genesis,
-            zkm_version,
-        )) = parse_watchtower_commitment(&commitment)
-        else {
-            continue;
-        };
-        let Ok(program_id) = verify_groth16_proof(&proof, &public_values, &vk, &zkm_version) else {
-            continue;
-        };
-        if program_id != authorized.watchtower || parsed_graph_id != graph_id {
-            continue;
-        }
-        check_watchtower_claim_against_operator(
-            &WatchtowerPublicOutputs {
-                total_work: watchtower_total_work,
-                consensus_block_height: watchtower_consensus_block_height,
-                genesis_sequencer_commit_txid: watchtower_genesis,
-            },
-            operator_genesis_sequencer_commit_txid,
-            operator_total_work,
-            operator_consensus_block_height,
-        )
-        .expect("watchtower challenge defeats operator chain");
-    }
+        graph_watchtower_xonly_public_keys,
+        graph_id,
+        authorized.watchtower,
+        operator_genesis_sequencer_commit_txid,
+        operator_total_work,
+        operator_consensus_block_height,
+    )
+    .expect("invalid watchtower evidence or defeating challenge");
 
     // The Gateway named by the constant processed a withdrawal for this graph.
     assert!(
@@ -1153,7 +1083,7 @@ mod tests {
         ).unwrap();
         let tx: Transaction = deserialize(&bytes).unwrap();
 
-        let commitment = extract_data_from_commitment_outputs(&tx.output).unwrap();
+        let commitment = commit_chain::extract_data_from_commitment_outputs(&tx.output).unwrap();
         let parse_result = parse_watchtower_commitment(&commitment);
         assert!(parse_result.is_err(), "legacy commitment with trailing zkm_version should fail");
     }

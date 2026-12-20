@@ -89,6 +89,29 @@ impl BTCClient {
         self.chain_service.get_block_by_hash(block_hash).await
     }
 
+    /// Fetch the coinbase and all witness-bearing transactions in the confirmed block of txid.
+    pub async fn confirmed_witness_block(
+        &self,
+        txid: &Txid,
+    ) -> anyhow::Result<(u32, Block, Transaction)> {
+        let status = self.get_tx_status(txid).await?;
+        let height =
+            status.block_height.ok_or_else(|| anyhow::anyhow!("unconfirmed challenge {txid}"))?;
+        let block = self.get_block_by_height(height).await?;
+        anyhow::ensure!(
+            status.block_hash == Some(block.block_hash()),
+            "challenge block changed for {txid}"
+        );
+        let tx = block
+            .txdata
+            .iter()
+            .skip(1)
+            .find(|tx| tx.compute_txid() == *txid)
+            .ok_or_else(|| anyhow::anyhow!("missing challenge {txid} in block {height}"))?
+            .clone();
+        Ok((height, block, tx))
+    }
+
     pub async fn get_block_by_height(&self, block_height: u32) -> anyhow::Result<Block> {
         self.chain_service.get_block_by_height(block_height).await
     }

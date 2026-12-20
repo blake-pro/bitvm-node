@@ -21,7 +21,7 @@ pub fn state_chain_circuit(input: StateChainCircuitInput) -> StateChainCircuitOu
 
         StateChainPrevProofType::PrevProof => {
             println!("verify state chain of prev proof");
-            let previous_program_id = verifier::verify_groth16_proof(
+            let previous_program_id = verifier::verify_chain_proof(
                 &input.zkm_proof,
                 &input.zkm_public_values,
                 &input.zkm_vk_hash,

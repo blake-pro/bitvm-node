@@ -1,5 +1,5 @@
 use sha2::{Digest, Sha256};
-use zkm_verifier::{Groth16Verifier, IMM_GROTH16_VK_BYTES, decode_zkm_vkey_hash};
+use zkm_verifier::decode_zkm_vkey_hash;
 
 pub type ProgramId = [u8; 32];
 
@@ -18,21 +18,28 @@ fn tagged_hash(tag: &[u8], parts: &[&[u8]]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-/// The partial STARK verifying key bundled for `zkm_version`, or an error for an unknown version.
-fn bundled_part_stark_vk(zkm_version: &str) -> Result<&'static [u8], String> {
-    Groth16Verifier::try_get_part_stark_vk(zkm_version)
-        .ok_or_else(|| format!("no partial STARK verifying key is bundled for Ziren {zkm_version}"))
+/// Derives the v2 ID from the application key's canonical Ziren bytes32 string and circuit version.
+pub fn program_id(vk_hash: &[u8], version: &str) -> Result<ProgramId, String> {
+    stark_identity(vk_hash, version).map(|(id, _)| id)
 }
 
-fn program_id_with_part_vk(zkm_vk_hash: &str, part_stark_vk: &[u8]) -> Result<ProgramId, String> {
-    let vk_hash = decode_zkm_vkey_hash(zkm_vk_hash).map_err(|e| format!("{e:?}"))?;
-    let part_vk_hash: [u8; 32] = Sha256::digest(part_stark_vk).into();
-    Ok(tagged_hash(b"bitvm/program-id/v1", &[&vk_hash, &part_vk_hash]))
-}
-
-pub fn program_id(zkm_vk_hash: &[u8], zkm_version: &str) -> Result<ProgramId, String> {
-    let zkm_vk_hash = String::from_utf8(zkm_vk_hash.to_vec()).map_err(|e| e.to_string())?;
-    program_id_with_part_vk(&zkm_vk_hash, bundled_part_stark_vk(zkm_version)?)
+/// Decode the application key once for both the program ID and the deferred verification syscall.
+fn stark_identity(vk_hash: &[u8], version: &str) -> Result<(ProgramId, [u32; 8]), String> {
+    if version != "v2.2.0" {
+        return Err("unsupported STARK circuit version".into());
+    }
+    if vk_hash.len() != 66
+        || !vk_hash.starts_with(b"0x")
+        || vk_hash.iter().any(u8::is_ascii_uppercase)
+    {
+        return Err("expected canonical Ziren bytes32".into());
+    }
+    let encoded = std::str::from_utf8(vk_hash).map_err(|e| e.to_string())?;
+    let packed = decode_zkm_vkey_hash(encoded).map_err(|e| format!("{e:?}"))?;
+    let words = unpack_vk_hash(packed)?;
+    let len = u16::try_from(version.len()).map_err(|e| e.to_string())?.to_be_bytes();
+    let id = tagged_hash(b"bitvm/program-id/v2", &[&packed, &len, version.as_bytes()]);
+    Ok((id, words))
 }
 
 pub fn initial_history(program_type: ProgramType) -> [u8; 32] {
@@ -96,58 +103,66 @@ pub fn proof_checkpoint_root(header_checkpoint: [u8; 32], state_checkpoint: [u8;
     tagged_hash(b"bitvm/proof-checkpoint-root/v1", &[&header_checkpoint, &state_checkpoint])
 }
 
-pub fn verify_groth16_proof(
+/// Consume the next deferred proof in guest verification order. Inline proofs are forbidden.
+pub fn verify_chain_proof(
     proof: &[u8],
-    zkm_public_values: &[u8],
-    zkm_vk_hash: &[u8],
-    zkm_version: &str,
+    public_values: &[u8],
+    vk_hash: &[u8],
+    version: &str,
 ) -> Result<ProgramId, String> {
-    let groth16_vk = *IMM_GROTH16_VK_BYTES;
-    let zkm_vk_hash = String::from_utf8(zkm_vk_hash.to_vec()).map_err(|e| e.to_string())?;
-    let part_stark_vk = bundled_part_stark_vk(zkm_version)?;
+    if !proof.is_empty() {
+        return Err("expected a deferred chain proof".into());
+    }
+    let (id, vk_words) = stark_identity(vk_hash, version)?;
+    let digest = *blake3::hash(public_values).as_bytes();
+    #[cfg(target_os = "zkvm")]
+    {
+        zkm_zkvm::lib::verify::verify_zkm_proof(&vk_words, &digest);
+        Ok(id)
+    }
+    #[cfg(not(target_os = "zkvm"))]
+    {
+        let _ = (id, vk_words, digest);
+        Err("deferred chain proofs require a Ziren guest".into())
+    }
+}
 
-    Groth16Verifier::verify_by_imm_groth16_vk(
-        proof,
-        zkm_public_values,
-        &zkm_vk_hash,
-        groth16_vk,
-        part_stark_vk,
-    )
-    .map_err(|err| format!("Verify Groth16 proof, err: {err:?}"))?;
-
-    program_id_with_part_vk(&zkm_vk_hash, part_stark_vk)
+/// Reverses Ziren's BN254 encoding of eight 31-bit KoalaBear digest words.
+fn unpack_vk_hash(packed: [u8; 32]) -> Result<[u32; 8], String> {
+    if packed[0] != 0 {
+        return Err("non-canonical compressed proof VK hash".into());
+    }
+    let mut words = [0u32; 8];
+    for (i, word) in words.iter_mut().enumerate() {
+        let start = i * 31;
+        for bit in start..start + 31 {
+            *word = (*word << 1) | u32::from((packed[1 + bit / 8] >> (7 - bit % 8)) & 1);
+        }
+        if *word >= 0x7f00_0001 {
+            return Err("non-canonical KoalaBear VK digest word".into());
+        }
+    }
+    Ok(words)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Pins the wrap VK and recursion VK root used by the Groth16 statement to Ziren `v2.0.0`.
-    #[test]
-    fn ziren_wrap_vk_and_vk_root_are_pinned() {
-        let imm_vk_hash: [u8; 32] = Sha256::digest(*IMM_GROTH16_VK_BYTES).into();
-        assert_eq!(
-            imm_vk_hash,
-            [
-                0xf7, 0x0a, 0xa6, 0x9f, 0xbf, 0x44, 0x76, 0xf1, 0xf4, 0x25, 0x48, 0xdc, 0x78, 0x3d,
-                0x4c, 0x64, 0x05, 0x5f, 0xc1, 0xbb, 0x03, 0x1f, 0xe6, 0x55, 0xb9, 0x88, 0x0d, 0x5a,
-                0x43, 0x24, 0x49, 0xfe,
-            ]
-        );
-        assert_eq!(
-            *zkm_verifier::VK_ROOT_BYTES,
-            [
-                0x00, 0x7a, 0xd3, 0x94, 0x82, 0xc4, 0x46, 0x0f, 0xe9, 0x1d, 0x19, 0x53, 0x4e, 0xcc,
-                0x20, 0xe2, 0x7d, 0x37, 0x4c, 0x3e, 0x17, 0xc0, 0xfe, 0x5f, 0x44, 0xd7, 0xcf, 0x7c,
-                0xb0, 0xfd, 0x23, 0x49,
-            ]
-        );
-    }
-
     #[test]
     fn unknown_ziren_version_is_an_error() {
         assert!(program_id(b"0x00", "v0.0.0-unknown").is_err());
-        assert!(verify_groth16_proof(&[], &[], b"0x00", "v0.0.0-unknown").is_err());
+        assert!(verify_chain_proof(&[0; 260], &[], b"0x00", "v0.0.0-unknown").is_err());
+    }
+
+    #[test]
+    fn unpacks_vk_digest_words_in_ziren_order() {
+        let mut packed = [0; 32];
+        packed[4] = 2;
+        packed[31] = 3;
+        assert_eq!(unpack_vk_hash(packed).unwrap(), [1, 0, 0, 0, 0, 0, 0, 3]);
+        packed[0] = 1;
+        assert!(unpack_vk_hash(packed).is_err());
     }
 
     #[test]

@@ -1,9 +1,15 @@
 //! Modified from https://github.com/BitVM/BitVM/tree/main/header-chain
 use crate::{
     BlockInclusionProof, CircuitBlockHeader, CircuitTransaction, MMRGuest, MMRInclusionProof,
+    utils::calculate_double_sha256,
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 use serde::{Deserialize, Serialize};
+
+/// BIP141 coinbase witness commitment scriptPubKey prefix: `OP_RETURN OP_PUSHBYTES_36 0xaa21a9ed`.
+pub const WITNESS_COMMITMENT_HEADER: [u8; 6] = [0x6a, 0x24, 0xaa, 0x21, 0xa9, 0xed];
+/// Minimum BIP141 witness commitment scriptPubKey byte length (6-byte prefix + 32-byte hash).
+pub const WITNESS_COMMITMENT_MIN_LEN: usize = 38;
 
 #[derive(Eq, Serialize, Deserialize, PartialEq, Clone, Debug, BorshDeserialize, BorshSerialize)]
 pub struct SPV {
@@ -26,10 +32,7 @@ impl SPV {
     /// Verifies the transaction and block inclusion proofs and returns the authenticated height.
     pub fn verify(&self, mmr_guest: &MMRGuest) -> Option<u32> {
         let txid: [u8; 32] = self.transaction.txid();
-        println!("txid: {txid:?}");
         let block_merkle_root = self.block_inclusion_proof.get_root(txid);
-        println!("block_merkle_root: {block_merkle_root:?}");
-        println!("block_header.merkle_root: {:?}", self.block_header.merkle_root);
         if block_merkle_root != self.block_header.merkle_root {
             return None;
         }
@@ -37,6 +40,122 @@ impl SPV {
         mmr_guest
             .verify_proof(block_hash, &self.mmr_inclusion_proof)
             .then_some(self.mmr_inclusion_proof.leaf_index)
+    }
+}
+
+/// Failure reason when authenticating a transaction's BIP141 witness via coinbase commitment.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WitnessSpvError {
+    TxidSpvFailed,
+    CoinbaseNotCoinbase,
+    CoinbaseIndexNonZero(u32),
+    CoinbaseInclusionFailed,
+    TargetIndexZero,
+    InvalidMerkleIndex,
+    WtxidIndexMismatch { txid_idx: u32, wtxid_idx: u32 },
+    MerkleDepthMismatch { txid_depth: usize, wtxid_depth: usize, coinbase_depth: usize },
+    MissingWitnessCommitment,
+    WitnessCommitmentMismatch,
+}
+
+/// BIP141 `wtxid` SPV bundle authenticating both a transaction's `txid` and its exact witness
+/// bytes against the coinbase witness commitment in the same block.
+#[derive(Eq, Serialize, Deserialize, PartialEq, Clone, Debug, BorshDeserialize, BorshSerialize)]
+pub struct WitnessSPV {
+    pub spv: SPV,
+    pub coinbase_tx: CircuitTransaction,
+    pub coinbase_proof: BlockInclusionProof,
+    pub wtxid_proof: BlockInclusionProof,
+    pub witness_reserved_value: [u8; 32],
+}
+
+/// Extract the BIP141 witness commitment hash from the *last* qualifying coinbase output
+/// (`script.len() >= 38` and starts with `0x6a24aa21a9ed`).
+pub fn extract_coinbase_witness_commitment(coinbase_tx: &bitcoin::Transaction) -> Option<[u8; 32]> {
+    coinbase_tx.output.iter().rev().find_map(|out| {
+        let bytes = out.script_pubkey.as_bytes();
+        if bytes.len() >= WITNESS_COMMITMENT_MIN_LEN && bytes[..6] == WITNESS_COMMITMENT_HEADER {
+            let mut commitment = [0u8; 32];
+            commitment.copy_from_slice(&bytes[6..38]);
+            Some(commitment)
+        } else {
+            None
+        }
+    })
+}
+
+impl WitnessSPV {
+    pub fn new(
+        spv: SPV,
+        coinbase_tx: CircuitTransaction,
+        coinbase_proof: BlockInclusionProof,
+        wtxid_proof: BlockInclusionProof,
+        witness_reserved_value: [u8; 32],
+    ) -> Self {
+        Self { spv, coinbase_tx, coinbase_proof, wtxid_proof, witness_reserved_value }
+    }
+
+    /// Authenticate the transaction's `txid`, block inclusion, coinbase at index 0, matching
+    /// non-zero `wtxid` index and Merkle depth, and BIP141 witness commitment.
+    pub fn verify(&self, mmr_guest: &MMRGuest) -> Result<u32, WitnessSpvError> {
+        let height = self.spv.verify(mmr_guest).ok_or(WitnessSpvError::TxidSpvFailed)?;
+
+        if !self.coinbase_tx.0.is_coinbase() {
+            return Err(WitnessSpvError::CoinbaseNotCoinbase);
+        }
+        if self.coinbase_proof.idx() != 0 {
+            return Err(WitnessSpvError::CoinbaseIndexNonZero(self.coinbase_proof.idx()));
+        }
+        if self.coinbase_proof.get_root(self.coinbase_tx.txid())
+            != self.spv.block_header.merkle_root
+        {
+            return Err(WitnessSpvError::CoinbaseInclusionFailed);
+        }
+
+        let txid_idx = self.spv.block_inclusion_proof.idx();
+        if txid_idx == 0 {
+            return Err(WitnessSpvError::TargetIndexZero);
+        }
+        let wtxid_idx = self.wtxid_proof.idx();
+        if wtxid_idx != txid_idx {
+            return Err(WitnessSpvError::WtxidIndexMismatch { txid_idx, wtxid_idx });
+        }
+
+        let txid_depth = self.spv.block_inclusion_proof.depth();
+        let wtxid_depth = self.wtxid_proof.depth();
+        let coinbase_depth = self.coinbase_proof.depth();
+        if wtxid_depth != txid_depth || coinbase_depth != txid_depth {
+            return Err(WitnessSpvError::MerkleDepthMismatch {
+                txid_depth,
+                wtxid_depth,
+                coinbase_depth,
+            });
+        }
+
+        // A Merkle path consumes one low index bit per level.
+        if txid_depth > u32::BITS as usize
+            || txid_idx.checked_shr(txid_depth as u32).unwrap_or(0) != 0
+        {
+            return Err(WitnessSpvError::InvalidMerkleIndex);
+        }
+        let nonce = &self.coinbase_tx.0.input[0].witness;
+        if nonce.len() != 1 || nonce[0] != self.witness_reserved_value {
+            return Err(WitnessSpvError::WitnessCommitmentMismatch);
+        }
+
+        let expected_commitment = extract_coinbase_witness_commitment(&self.coinbase_tx.0)
+            .ok_or(WitnessSpvError::MissingWitnessCommitment)?;
+
+        let wtxid_root = self.wtxid_proof.get_root(self.spv.transaction.wtxid());
+        let mut preimage = [0u8; 64];
+        preimage[..32].copy_from_slice(&wtxid_root);
+        preimage[32..].copy_from_slice(&self.witness_reserved_value);
+        let computed_commitment = calculate_double_sha256(&preimage);
+        if computed_commitment != expected_commitment {
+            return Err(WitnessSpvError::WitnessCommitmentMismatch);
+        }
+
+        Ok(height)
     }
 }
 

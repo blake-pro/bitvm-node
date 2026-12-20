@@ -7,7 +7,7 @@ use proof_builder::{ProofBuilder, ProofRequest};
 use state_chain::WithdrawalRecord;
 use std::str::FromStr;
 use util::hex_parse;
-use zkm_sdk::HashableKey;
+use zkm_sdk::poseidon2::HashableKey;
 
 #[tokio::main]
 async fn main() {

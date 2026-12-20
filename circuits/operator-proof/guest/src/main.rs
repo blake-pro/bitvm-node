@@ -2,7 +2,7 @@
 zkm_zkvm::entrypoint!(main);
 use alloy_primitives::U256;
 use bitcoin::Transaction;
-use bitcoin_light_client_circuit::IndexedWatchtowerChallenge;
+use bitcoin_light_client_circuit::IndexedWatchtowerStarkChallenge;
 use commit_chain::CommitChainCircuitInput;
 use header_chain::{HeaderChainCircuitInput, MMRInclusionProof, SPV};
 use state_chain::StateChainCircuitInput;
@@ -19,7 +19,7 @@ pub fn main() {
     let watchtower_challenge_init_txid: [u8; 32] = zkm_zkvm::io::read();
     let watchtower_challenge_init_txn: Option<Transaction> = zkm_zkvm::io::read();
     let graph_watchtower_xonly_public_keys: Vec<[u8; 32]> = zkm_zkvm::io::read();
-    let watchtower_challenges: Vec<IndexedWatchtowerChallenge> = zkm_zkvm::io::read();
+    let watchtower_challenges: Vec<IndexedWatchtowerStarkChallenge> = zkm_zkvm::io::read();
 
     let operator_header_chain: HeaderChainCircuitInput = zkm_zkvm::io::read();
     let operator_commit_chain: CommitChainCircuitInput = zkm_zkvm::io::read();

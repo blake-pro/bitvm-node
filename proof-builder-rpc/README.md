@@ -10,7 +10,13 @@ produces Operator and Watchtower proofs on demand. See the
 Run from the repository root:
 
 ```bash
-cargo build -r -p proof-builder-rpc
+git submodule update --init third_party/bitvm-gc
+source ~/.zkm-toolchain/env
+export BITCOIN_NETWORK=testnet4 VERIFY_VK=false  # Phase 1 PoC only
+source scripts/stark-env.sh
+cargo build -r --locked -p proof-builder-rpc
+target/release/proof-builder-rpc --print-programs > target/programs.json
+target/release/proof-builder-rpc --print-publisher-manifest > target/publisher.json
 cargo run -r -p proof-builder-rpc -- --help
 ```
 
@@ -35,6 +41,12 @@ is no longer pending. Restarting resumes from saved progress; restore proof
 artifacts together with the matching service state.
 
 ## Fleet workers
+
+Regenerate the bundle and Publisher manifest on the release host. The bundle
+uses ProgramId v2 and the Ziren circuit version. The Publisher authorizes
+Header, State, Commit and Watchtower. Use a fresh database and artifact root.
+The same Ziren revision and Poseidon2 backend are required on the GPU server.
+Operator shrink and both Narrow rounds currently run on the worker CPU.
 
 Fleet can run the service beside a dedicated GPU server. Proving is serialized
 through a shared gate, and completed artifacts are published before progress is

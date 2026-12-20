@@ -102,6 +102,14 @@ impl BlockInclusionProof {
         BlockInclusionProof { idx, merkle_proof }
     }
 
+    pub fn idx(&self) -> u32 {
+        self.idx
+    }
+
+    pub fn depth(&self) -> usize {
+        self.merkle_proof.len()
+    }
+
     pub fn get_root(&self, txid: [u8; 32]) -> [u8; 32] {
         let mut preimage: [u8; 64] = [0; 64];
         let mut combined_hash: [u8; 32] = txid;

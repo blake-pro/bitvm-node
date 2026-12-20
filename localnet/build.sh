@@ -10,6 +10,7 @@ source "$(cd "$(dirname "$0")" && pwd)/scripts/localnet.env"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_ROOT/target}"
 export SQLX_OFFLINE=true
 cd "$REPO_ROOT"
+source scripts/stark-env.sh
 echo "building in $REPO_ROOT (target $CARGO_TARGET_DIR, features ${NODE_FEATURES:-rpc-debug-endpoints mock-gc})"
 exec nice -n "${BUILD_NICE:-15}" cargo build --release -j "${BUILD_JOBS:-8}" -p bitvm-noded \
   --features "${NODE_FEATURES:-rpc-debug-endpoints mock-gc}" --bins

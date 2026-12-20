@@ -175,8 +175,8 @@ fn load_program_id_manifest(
         "ProgramId manifest network does not match Bitcoin client"
     );
     anyhow::ensure!(
-        zkm_verifier::Groth16Verifier::try_get_part_stark_vk(&manifest.zkm_version).is_some(),
-        "ProgramId manifest Ziren version {} has no bundled partial STARK verifying key",
+        manifest.zkm_version == zkm_sdk::ZKM_CIRCUIT_VERSION,
+        "unsupported ProgramId manifest Ziren version {}",
         manifest.zkm_version
     );
     let authorized_program_ids = manifest.authorized_program_ids.decode()?;
@@ -553,13 +553,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn load_verified_proof(path: &str) -> anyhow::Result<(Vec<u8>, verifier::ProgramId)> {
-    let proof = std::fs::read(path)?;
-    let public_values = std::fs::read(format!("{path}.public_inputs.bin"))?;
-    let vk_hash = std::fs::read(format!("{path}.vk_hash.bin"))?;
-    let version = String::from_utf8(std::fs::read(format!("{path}.zkm_version.bin"))?)?;
-    let program_id = verifier::verify_groth16_proof(&proof, &public_values, &vk_hash, &version)
-        .map_err(anyhow::Error::msg)?;
-    Ok((public_values, program_id))
+    proof_builder::chain_proof::ChainProof::read_verified(path)
 }
 
 fn next_header_history_root(

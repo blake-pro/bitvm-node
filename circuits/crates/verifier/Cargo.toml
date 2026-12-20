@@ -4,11 +4,12 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+blake3.workspace = true
 sha2 = { workspace = true }
 zkm-verifier = { workspace = true }
 
-[features]
-imm-wrap-vk = ["zkm-verifier/imm-wrap-vk"]
+[target.'cfg(target_os = "zkvm")'.dependencies]
+zkm-zkvm = { workspace = true }
 
 [lints]
 workspace = true

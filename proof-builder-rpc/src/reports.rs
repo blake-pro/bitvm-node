@@ -46,7 +46,7 @@ impl<'a> Report<'a> {
         Self {
             id,
             program,
-            kind: "groth16",
+            kind: if program == "operator-chain" { "narrow" } else { "compressed" },
             ziren: zkm_sdk::ZKM_CIRCUIT_VERSION,
             state: if succeeded { "succeeded" } else { "failed" },
             cycles,
@@ -112,7 +112,7 @@ mod tests {
             serde_json::from_slice(&std::fs::read(dir.join(&names[0])).unwrap()).unwrap();
         assert_eq!(json["id"], "header-chain-21000");
         assert_eq!(json["program"], "header-chain");
-        assert_eq!(json["kind"], "groth16");
+        assert_eq!(json["kind"], "compressed");
         assert_eq!(json["ziren"], zkm_sdk::ZKM_CIRCUIT_VERSION);
         assert_eq!(json["state"], "succeeded");
         assert_eq!((json["cycles"].as_u64(), json["prove_ms"].as_u64()), (Some(812), Some(41)));

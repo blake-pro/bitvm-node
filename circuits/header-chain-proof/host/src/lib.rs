@@ -1,25 +1,22 @@
+use anyhow::Context;
 use bitcoin::Network;
 use borsh::{BorshDeserialize, BorshSerialize};
+use clap::Parser;
 use client::btc_chain::BTCClient;
 use header_chain::{
     CircuitBlockHeader, HeaderChainCircuitInput, HeaderChainPrevProofType,
     classify_header_chain_output,
 };
+use proof_builder::ProverClient;
 use proof_builder::{LongRunning, ProofBuilder, ProofRequest};
-use sha2::{Digest, Sha256};
+use std::sync::Arc;
 use std::{
     fs,
     io::{Read, Seek},
 };
 use util::get_btc_block_confirms;
-use zkm_sdk::ZKMProofKind;
-use zkm_sdk::{
-    HashableKey, ProverClient, ZKM_CIRCUIT_VERSION, ZKMProofWithPublicValues, ZKMStdin, include_elf,
-};
-static ELF_ID: OnceLock<String> = OnceLock::new();
-use anyhow::Context;
-use clap::Parser;
-use std::sync::{Arc, OnceLock};
+use zkm_sdk::poseidon2::{HashableKey, ProofWithPublicValues as ZKMProofWithPublicValues};
+use zkm_sdk::{ZKM_CIRCUIT_VERSION, ZKMStdin, include_elf};
 
 /// The arguments for the cli.
 #[derive(Debug, Clone, Parser, serde::Deserialize, serde::Serialize)]
@@ -297,15 +294,15 @@ pub fn proof_block_headers(headers: &[CircuitBlockHeader]) -> anyhow::Result<Vec
 pub const HEADER_CHAIN: &[u8] = include_elf!("header-chain-guest");
 pub struct HeaderChainProofBuilder {
     client: Arc<ProverClient>,
-    proving_key: zkm_sdk::ZKMProvingKey,
-    verifying_key: zkm_sdk::ZKMVerifyingKey,
+    proving_key: zkm_sdk::poseidon2::ZKMProvingKey,
+    verifying_key: zkm_sdk::poseidon2::ZKMVerifyingKey,
     // database handle
 }
 
 impl HeaderChainProofBuilder {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
-        Self::with_client(Arc::new(ProverClient::new()))
+        Self::with_client(Arc::new(ProverClient::from_env()))
     }
 
     /// Sets the program up on a prover client that other builders may share.
@@ -316,15 +313,17 @@ impl HeaderChainProofBuilder {
 }
 
 impl ProofBuilder for HeaderChainProofBuilder {
-    fn client(&self) -> &zkm_sdk::ProverClient {
+    type Proof = ZKMProofWithPublicValues;
+
+    fn client(&self) -> &ProverClient {
         &self.client
     }
 
-    fn pk(&self) -> &zkm_sdk::ZKMProvingKey {
+    fn pk(&self) -> &zkm_sdk::poseidon2::ZKMProvingKey {
         &self.proving_key
     }
 
-    fn vk(&self) -> &zkm_sdk::ZKMVerifyingKey {
+    fn vk(&self) -> &zkm_sdk::poseidon2::ZKMVerifyingKey {
         &self.verifying_key
     }
 
@@ -349,48 +348,29 @@ impl ProofBuilder for HeaderChainProofBuilder {
             anyhow::bail!("Invalid proof request type");
         };
 
-        let mut _start = 0;
-        // Set the previous proof type based on input_proof argument
-        let prev_receipt = if *init_input {
-            None
+        let mut stdin = ZKMStdin::new();
+        let (prev_proof, zkm_proof, zkm_public_values, zkm_vk_hash, zkm_version) = if *init_input {
+            (
+                HeaderChainPrevProofType::GenesisBlock,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                ZKM_CIRCUIT_VERSION.into(),
+            )
         } else {
-            let public_inputs = fs::read(format!("{}.public_inputs.bin", input_proof))
-                .with_context(|| {
-                    format!("Failed to read public inputs from {}.public_inputs.bin", input_proof)
-                })?;
-            Some(public_inputs)
+            let proof =
+                proof_builder::chain_proof::ChainProof::read_for_guest(input_proof, &mut stdin)?;
+            let prev_proof = classify_header_chain_output(&proof.zkm_public_values)
+                .map_err(anyhow::Error::msg)?;
+            (
+                prev_proof,
+                proof.zkm_proof,
+                proof.zkm_public_values,
+                proof.zkm_vk_hash,
+                proof.zkm_version,
+            )
         };
-
         let self_program_id = self.program_id()?;
-        let (prev_proof, zkm_proof, zkm_public_values, zkm_vk_hash, zkm_version) =
-            match prev_receipt.clone() {
-                Some(public_inputs) => {
-                    let proof_bytes =
-                        fs::read(input_proof).context("Failed to read input proof file").unwrap();
-                    let zkm_vk_hash = fs::read(format!("{}.vk_hash.bin", input_proof)).unwrap();
-                    let version_path = format!("{input_proof}.zkm_version.bin");
-                    let zkm_version = fs::read(&version_path)
-                        .with_context(|| {
-                            format!("failed to read zkm_version file '{version_path}'")
-                        })
-                        .and_then(|raw_zkm_version| {
-                            String::from_utf8(raw_zkm_version).with_context(|| {
-                                format!("invalid UTF-8 in zkm_version file '{version_path}'")
-                            })
-                        })?;
-                    let prev_proof =
-                        classify_header_chain_output(&public_inputs).map_err(anyhow::Error::msg)?;
-                    (prev_proof, proof_bytes, public_inputs, zkm_vk_hash.to_vec(), zkm_version)
-                }
-                None => (
-                    HeaderChainPrevProofType::GenesisBlock,
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    ZKM_CIRCUIT_VERSION.into(),
-                ),
-            };
-
         tracing::info!(
             "header-chain length: {}, start: {}, batch_size: {}",
             total_block_headers.len(),
@@ -412,24 +392,8 @@ impl ProofBuilder for HeaderChainProofBuilder {
         // Generate the proofs.
         let (proof, cycles, proving_time) = tracing::info_span!("generate proof").in_scope(
             || -> anyhow::Result<(ZKMProofWithPublicValues, u64, f32)> {
-                let mut stdin = ZKMStdin::new();
                 stdin.write(&input);
-                let elf_id = if ELF_ID.get().is_none() {
-                    ELF_ID
-                        .set(hex::encode(Sha256::digest(&self.proving_key.elf)))
-                        .map_err(anyhow::Error::msg)?;
-                    None
-                } else {
-                    Some(ELF_ID.get().unwrap().clone())
-                };
-
-                proof_builder::prove_timed(
-                    &self.client,
-                    &self.proving_key,
-                    &stdin,
-                    ZKMProofKind::Groth16,
-                    elf_id,
-                )
+                proof_builder::prove_timed(&self.client, &self.proving_key, &stdin)
             },
         )?;
 
@@ -466,12 +430,6 @@ impl ProofBuilder for HeaderChainProofBuilder {
             total_block_headers,
             start + batch_size,
         )?;
-        //fs::write(&output_proof, bincode::serialize(&proof)?)?;
-        //let public_value_hex = hex::encode(proof.public_values.as_slice());
-        //let proof_size = proof.bytes().len();
-        //fs::write(&format!("{}.vk", output_proof), bincode::serialize(&self.verifying_key)?)?;
-        //fs::write(&format!("{}.in", output_proof), input)?;
-
         let proof_bytes = proof.bytes()?;
         let proof_size = proof_bytes.len();
         let public_values = proof.public_values.to_vec();
@@ -483,6 +441,7 @@ impl ProofBuilder for HeaderChainProofBuilder {
             &[
                 (".public_inputs.bin", public_values.as_slice()),
                 (".vk_hash.bin", vk_hash.as_bytes()),
+                (".vk.bin", &bincode::serialize(&self.verifying_key)?),
                 (".zkm_version.bin", proof.zkm_version.as_bytes()),
             ],
         )?;
@@ -494,7 +453,7 @@ impl ProofBuilder for HeaderChainProofBuilder {
             }
         }
 
-        tracing::info!("Generate proof successfully, proof: {:?}", proof);
+        tracing::info!(proof_size, "published header chain proof");
         Ok((public_value_hex, proof_size))
     }
 }

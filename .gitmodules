@@ -1,3 +1,6 @@
 [submodule "localnet/contracts"]
 	path = localnet/contracts
 	url = https://github.com/GOATNetwork/bitvm-L2-contracts.git
+[submodule "third_party/bitvm-gc"]
+	path = third_party/bitvm-gc
+	url = https://github.com/GOATNetwork/bitvm-gc

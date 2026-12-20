@@ -24,6 +24,7 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+      - run: git submodule update --init third_party/bitvm-gc
 
       - name: Setup Xcode Command Line Tools
         if: matrix.os == 'macos-latest'
@@ -67,7 +68,7 @@ jobs:
 
       - name: Build all binaries in release mode
         run: |
-          source ~/.zkm-toolchain/env && cd node && cargo build -r
+          source ~/.zkm-toolchain/env && source scripts/stark-env.sh && cd node && cargo build --locked -r
 
       - name: Create release artifacts directory
         run: mkdir -p release-artifacts

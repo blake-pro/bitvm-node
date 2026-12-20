@@ -33,6 +33,14 @@ impl CircuitTransaction {
         self.inner().lock_time.consensus_encode(&mut tx_bytes_vec).unwrap();
         calculate_double_sha256(&tx_bytes_vec)
     }
+
+    /// Returns the BIP141 witness transaction id (`wtxid`) in internal byte order.
+    /// For transactions without witness data this equals [`Self::txid`].
+    pub fn wtxid(&self) -> [u8; 32] {
+        let mut tx_bytes_vec = vec![];
+        self.inner().consensus_encode(&mut tx_bytes_vec).unwrap();
+        calculate_double_sha256(&tx_bytes_vec)
+    }
 }
 
 impl BorshSerialize for CircuitTransaction {

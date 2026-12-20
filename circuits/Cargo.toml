@@ -36,3 +36,7 @@ alloy-primitives-v1-4-1 = { git = "https://github.com/ziren-patches/core.git", p
 # with the registry secp256k1-sys that secp256k1 0.30 (alloy, reth) needs.
 #secp256k1-v0-30-0 = { git = "https://github.com/ziren-patches/rust-secp256k1", package = "secp256k1", branch = "patch-0.30.0" }
 #bitcoin = { git = "https://github.com/ProjectZKM/rust-bitcoin", branch = "patch-0.32.7" }
+
+[patch."https://github.com/ProjectZKM/Ziren"]
+zkm-zkvm = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8" }
+zkm-lib = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8" }

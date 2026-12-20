@@ -11,7 +11,10 @@ pub use mmr::*;
 pub use transaction::*;
 
 pub mod spv;
-pub use spv::SPV;
+pub use spv::{
+    SPV, WITNESS_COMMITMENT_HEADER, WITNESS_COMMITMENT_MIN_LEN, WitnessSPV, WitnessSpvError,
+    extract_coinbase_witness_commitment,
+};
 
 /// The main entry point of the header chain circuit.
 pub fn header_chain_circuit(input: HeaderChainCircuitInput) -> BlockHeaderCircuitOutput {
@@ -35,7 +38,7 @@ pub fn header_chain_circuit(input: HeaderChainCircuitInput) -> BlockHeaderCircui
         }
         HeaderChainPrevProofType::PrevProof => {
             println!("verify header chain of prev proof");
-            let previous_program_id = verifier::verify_groth16_proof(
+            let previous_program_id = verifier::verify_chain_proof(
                 &input.zkm_proof,
                 &input.zkm_public_values,
                 &input.zkm_vk_hash,

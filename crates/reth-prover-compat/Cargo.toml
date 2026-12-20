@@ -1,0 +1,8 @@
+[package]
+name = "zkm-prover"
+version = "2.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+ziren-prover = { package = "zkm-prover", git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8" }

@@ -29,11 +29,19 @@ Watchtower challenge set is known.
 
 ## Build and inspect
 
-Run from the repository root:
+Run from the repository root. Set `BITCOIN_NETWORK` to the network used by the
+Header-chain guest. Build the Commit-chain binary first so its ProgramId can be
+pinned in the Watchtower and Operator guests.
 
 ```bash
-cargo build -r -p header-chain-proof -p commit-chain-proof -p state-chain-proof \
-  -p watchtower-proof -p operator-proof
+git submodule update --init third_party/bitvm-gc
+source ~/.zkm-toolchain/env
+export BITCOIN_NETWORK=testnet4
+# Phase 1 PoC only. Recursive key admission has not been independently validated.
+export VERIFY_VK=false
+source scripts/stark-env.sh
+cargo build -r --locked -p header-chain-proof -p state-chain-proof \
+  -p watchtower-proof -p operator-proof -p proof-builder-rpc
 cargo run -r -p operator-proof --bin operator-proof -- --help
 ```
 
@@ -41,7 +49,44 @@ For continuous proof generation and task recovery, use the
 [Proof Builder](../proof-builder-rpc/README.md). For complete local bridge
 scenarios, use the [end-to-end suite](../localnet/e2e/README.md).
 
-## Proof compatibility
+The two lockfiles pin Ziren commit `89896adc`. Until it is published, a
+clean machine needs a local checkout containing that commit. For a sibling
+`Ziren` checkout, set these variables before the build in a fresh shell.
+This preserves the Git source identity used by the guest builds.
+
+```bash
+export CARGO_NET_GIT_FETCH_WITH_CLI=true
+export GIT_CONFIG_COUNT=1
+export GIT_CONFIG_KEY_0="url.file://$(cd ../Ziren && pwd).insteadOf"
+export GIT_CONFIG_VALUE_0=https://github.com/blake-pro/Ziren
+```
+
+Generate both manifests from the same binary on the deployment platform.
+
+```bash
+target/release/proof-builder-rpc --print-programs > programs.json
+target/release/proof-builder-rpc --print-publisher-manifest > publisher.json
+```
+
+## STARK artifacts
+
+Header, Commit, State and Watchtower publish Poseidon2 compressed proofs with
+`.vk.bin`, `.vk_hash.bin`, `.zkm_version.bin` and `.public_inputs.bin` sidecars.
+The guest consumes deferred proofs in Commit, Header, State order. Every public
+digest uses all 32 BLAKE3 bytes. The Watchtower API returns the compressed proof.
+The Operator authenticates the witness through the block's coinbase commitment
+before reading the compact 56-byte GWT2 header and Taproot envelope.
+
+The Operator publishes the bincode-encoded second Narrow proof, the 96-byte
+public output and key/version sidecars. Keep the sibling `.ztap` file local.
+It contains the verifier tape and private input values for the GC adapter.
+The pending graph and node migrations are required before settlement testing.
+This prototype uses Ziren's dummy VK map. It is unsuitable for production.
+
+The Commit chain requires a genesis replay when its ProgramId changes. The
+publisher must authorize the new ProgramIds and commit the corresponding
+Header and State history and checkpoint roots. `BITVM_COMPRESSED_COMMIT_PROGRAM_ID`
+must come from the Commit guest packaged with the deployment.
 
 Program changes and proof-system upgrades can change verification keys. Nodes
 and proof workers must agree on the programs, network, and verification keys

@@ -19,6 +19,7 @@ use futures::future;
 use header_chain_proof::HeaderChainProofBuilder;
 use operator_proof::OperatorProofBuilder;
 use proof_builder::ProofBuilder;
+use proof_builder::ProverClient;
 use state_chain_proof::StateChainProofBuilder;
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
@@ -30,7 +31,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 use watchtower_proof::WatchtowerProofBuilder;
-use zkm_sdk::{HashableKey, ProverClient, ZKM_CIRCUIT_VERSION};
+use zkm_sdk::{ZKM_CIRCUIT_VERSION, poseidon2::HashableKey};
 
 use crate::config::ProofBuilderConfig;
 
@@ -59,6 +60,10 @@ struct Opts {
     #[arg(long)]
     pub print_programs: bool,
 
+    /// Print the four authorized ProgramIds for sequencer-set-publish.
+    #[arg(long, conflicts_with = "print_programs")]
+    pub print_publisher_manifest: bool,
+
     /// How long shutdown waits for the proof in progress to be published and committed.
     #[arg(long, default_value_t = 600)]
     pub drain_timeout_secs: u64,
@@ -83,8 +88,15 @@ async fn main() -> anyhow::Result<()> {
     let opt = Opts::parse();
     let _ = tracing_subscriber::fmt().with_env_filter(EnvFilter::from_default_env()).try_init();
 
-    if opt.print_programs {
-        return print_programs().await;
+    if opt.print_programs || opt.print_publisher_manifest {
+        let file = programs_file().await?;
+        let json = if opt.print_publisher_manifest {
+            file.publisher_manifest(header_chain::NETWORK)?
+        } else {
+            serde_json::to_value(file)?
+        };
+        println!("{}", serde_json::to_string_pretty(&json)?);
+        return Ok(());
     }
 
     let cfg = ProofBuilderConfig::new(&opt.config)?;
@@ -284,7 +296,7 @@ async fn start_fleet_worker(
         .iter()
         .map(|(name, elf)| (*name, fleet::sha256_hex(elf)))
         .collect();
-    programs.check_embedded(&env.app_id, &embedded, zkm_primitives::io::zkm_imm_wrap_vk_mode())?;
+    programs.check_embedded(&env.app_id, &embedded, env!("BITVM_COMPRESSED_COMMIT_PROGRAM_ID"))?;
     if std::env::var("ZKM_PROVER").is_ok() {
         warn!("ZKM_PROVER is ignored: Fleet supplies this worker's GPU server");
     }
@@ -300,8 +312,8 @@ async fn start_fleet_worker(
     Ok((runtime, lock))
 }
 
-/// Prints the program bundle by setting every program up on the CPU prover.
-async fn print_programs() -> anyhow::Result<()> {
+/// Derive the program bundle by setting every program up on the CPU prover.
+async fn programs_file() -> anyhow::Result<ProgramsFile> {
     let file = tokio::task::spawn_blocking(|| -> anyhow::Result<ProgramsFile> {
         fn record<B: ProofBuilder>(name: &str, builder: &B) -> anyhow::Result<ProgramRecord> {
             Ok(ProgramRecord {
@@ -332,6 +344,12 @@ async fn print_programs() -> anyhow::Result<()> {
                 program.elf_sha256 == fleet::sha256_hex(elf),
                 "{name} proving key does not embed its ELF"
             );
+            if name == "commit-chain" {
+                anyhow::ensure!(
+                    program.program_id == env!("BITVM_COMPRESSED_COMMIT_PROGRAM_ID"),
+                    "the Commit ProgramId embedded in the challenge guests is stale"
+                );
+            }
             programs.push(program);
         }
         let digests: Vec<_> =
@@ -339,13 +357,12 @@ async fn print_programs() -> anyhow::Result<()> {
         Ok(ProgramsFile {
             bundle_id: fleet::bundle_id(&fleet::bundle_manifest(&digests)),
             zkm_circuit_version: ZKM_CIRCUIT_VERSION.to_string(),
-            imm_wrap_vk: zkm_primitives::io::zkm_imm_wrap_vk_mode(),
+            program_id_version: 2,
             programs,
         })
     })
     .await??;
-    println!("{}", serde_json::to_string_pretty(&file)?);
-    Ok(())
+    Ok(file)
 }
 
 /// Removes temporary files that interrupted proof writes left in the proof directories.

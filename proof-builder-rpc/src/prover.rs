@@ -8,6 +8,7 @@
 use crate::fleet::{ProgramsFile, verify_program};
 use crate::reports::{Report, submit};
 use anyhow::anyhow;
+use proof_builder::ProverClient;
 use proof_builder::{ProofBuilder, ProofRequest, ProverCallError};
 use std::future::Future;
 use std::sync::Arc;
@@ -16,8 +17,7 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use zkm_cuda::ZKMGpuServer;
-use zkm_sdk::provers::CudaProver;
-use zkm_sdk::{HashableKey, ProverClient, ZKMProver};
+use zkm_sdk::poseidon2::HashableKey;
 
 /// Proving stopped because the worker is shutting down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,13 +100,10 @@ impl ProverRuntime {
         max_attempts: u32,
     ) -> anyhow::Result<Self> {
         let endpoint = gpu_endpoint.clone();
-        let client = tokio::task::spawn_blocking(move || ProverClient {
-            prover: Box::new(CudaProver::new(
-                ZKMProver::new(),
-                ZKMGpuServer::External { endpoint },
-            )),
+        let client = tokio::task::spawn_blocking(move || {
+            ProverClient::cuda(ZKMGpuServer::External { endpoint })
         })
-        .await?;
+        .await??;
         let http = reqwest::Client::builder().timeout(Duration::from_secs(3)).build()?;
         let backend = Backend::Fleet { client: Arc::new(client), gpu_endpoint, http, programs };
         Ok(Self::with_backend(backend, Some(Arc::new(Semaphore::new(1))), max_attempts))
@@ -131,7 +128,7 @@ impl ProverRuntime {
         self.0.max_attempts
     }
 
-    /// Sets a program up. In Fleet mode the setup runs on the GPU server under the gate
+    /// Sets a program up. In Fleet mode the setup runs locally under the gate
     /// and its verifying key must match the packaged program list.
     pub(crate) async fn builder<B, F>(&self, ctor: F) -> anyhow::Result<Arc<B>>
     where
@@ -143,7 +140,9 @@ impl ProverRuntime {
             Backend::Fleet { client, .. } => Some(client.clone()),
         };
         let builder = self
-            .run(blocking(move || ctor(shared.unwrap_or_else(|| Arc::new(ProverClient::new())))))
+            .run(blocking(move || {
+                ctor(shared.unwrap_or_else(|| Arc::new(ProverClient::from_env())))
+            }))
             .await??;
         if let Backend::Fleet { programs, .. } = &self.0.backend {
             verify_program(programs, &builder.pk().elf, &builder.vk().bytes32())?;
@@ -196,7 +195,7 @@ impl ProverRuntime {
         let attempt = blocking(move || {
             let (input, proof, cycles, proving_time) =
                 builder.build_proof(&ctx).map_err(|error| (error, false))?;
-            let zkm_version = proof.zkm_version.clone();
+            let zkm_version = zkm_sdk::ZKM_CIRCUIT_VERSION.to_owned();
             let (public_value_hex, proof_size) =
                 builder.save_proof(&ctx, &input, cycles, proof).map_err(|error| (error, true))?;
             Ok::<_, (anyhow::Error, bool)>(Proved {

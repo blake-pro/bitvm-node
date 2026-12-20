@@ -3,8 +3,7 @@
 //! Fleet starts a dedicated Ziren GPU server for the GOAT app, then launches the proof
 //! builder beside it with the variables below. The worker proves directly against the
 //! loopback server and owns its storage root; Fleet manages lifecycle and resources.
-//! A partial Fleet environment is an error: falling back to the SDK network prover is an
-//! explicit operator choice made by running outside Fleet.
+//! A partial Fleet environment is an error. Standalone workers select a local backend.
 
 use anyhow::{Context, anyhow, ensure};
 use serde::{Deserialize, Serialize};
@@ -124,7 +123,7 @@ pub(crate) fn bundle_id(manifest: &str) -> String {
 pub(crate) struct ProgramsFile {
     pub bundle_id: String,
     pub zkm_circuit_version: String,
-    pub imm_wrap_vk: bool,
+    pub program_id_version: u8,
     pub programs: Vec<ProgramRecord>,
 }
 
@@ -137,6 +136,28 @@ pub(crate) struct ProgramRecord {
 }
 
 impl ProgramsFile {
+    /// Select the application IDs authorized by a fresh Publisher commitment.
+    pub(crate) fn publisher_manifest(
+        &self,
+        network: bitcoin::Network,
+    ) -> anyhow::Result<serde_json::Value> {
+        let id = |name: &str| {
+            self.programs
+                .iter()
+                .find(|p| p.name == name)
+                .map(|p| &p.program_id)
+                .with_context(|| format!("missing {name} program"))
+        };
+        Ok(serde_json::json!({
+            "network": network,
+            "zkm_version": self.zkm_circuit_version,
+            "authorized_program_ids": {
+                "header": id("header-chain")?, "state": id("state-chain")?,
+                "commit": id("commit-chain")?, "watchtower": id("watchtower")?
+            }
+        }))
+    }
+
     pub(crate) fn load(path: &Path) -> anyhow::Result<Self> {
         let bytes =
             std::fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
@@ -145,12 +166,12 @@ impl ProgramsFile {
     }
 
     /// Requires the packaged list to describe exactly the embedded programs of `app_id`
-    /// under this process's wrap mode.
+    /// and the current STARK application key encoding.
     pub(crate) fn check_embedded(
         &self,
         app_id: &str,
         embedded: &[(&str, String)],
-        imm_wrap_vk: bool,
+        commit_program_id: &str,
     ) -> anyhow::Result<()> {
         let embedded_id = bundle_id(&bundle_manifest(embedded));
         ensure!(
@@ -163,9 +184,20 @@ impl ProgramsFile {
             self.bundle_id
         );
         ensure!(
-            self.imm_wrap_vk == imm_wrap_vk,
-            "programs file was built with ZKM_IMM_WRAP_VK={}, this worker runs with {imm_wrap_vk}",
-            self.imm_wrap_vk
+            self.program_id_version == 2
+                && self.zkm_circuit_version == zkm_sdk::ZKM_CIRCUIT_VERSION,
+            "wrong ProgramId or Ziren version"
+        );
+        for record in &self.programs {
+            let id = verifier::program_id(record.vk_hash.as_bytes(), &self.zkm_circuit_version)
+                .map_err(anyhow::Error::msg)?;
+            ensure!(hex::encode(id) == record.program_id, "ProgramId mismatch for {}", record.name);
+        }
+        ensure!(
+            self.programs
+                .iter()
+                .any(|p| p.name == "commit-chain" && p.program_id == commit_program_id),
+            "the Commit ProgramId embedded in the challenge guests differs from the bundle"
         );
         let mut packaged: Vec<_> =
             self.programs.iter().map(|p| (p.name.as_str(), p.elf_sha256.clone())).collect();
@@ -180,7 +212,7 @@ impl ProgramsFile {
     }
 }
 
-/// Requires a program set up on the GPU server to have the packaged verifying key.
+/// Requires a program set up locally to have the packaged verifying key.
 pub(crate) fn verify_program(
     programs: &ProgramsFile,
     elf: &[u8],
@@ -373,31 +405,41 @@ mod tests {
     fn programs_file_must_match_the_embedded_bundle() {
         let embedded = digests();
         let app_id = bundle_id(&bundle_manifest(&embedded));
+        let hash = format!("0x{}", "00".repeat(32));
+        let id = hex::encode(
+            verifier::program_id(hash.as_bytes(), zkm_sdk::ZKM_CIRCUIT_VERSION).unwrap(),
+        );
         let file = ProgramsFile {
             bundle_id: app_id.clone(),
-            zkm_circuit_version: "v2".to_string(),
-            imm_wrap_vk: true,
+            zkm_circuit_version: zkm_sdk::ZKM_CIRCUIT_VERSION.to_owned(),
+            program_id_version: 2,
             programs: embedded
                 .iter()
                 .map(|(name, digest)| ProgramRecord {
                     name: name.to_string(),
                     elf_sha256: digest.clone(),
-                    program_id: "id".to_string(),
-                    vk_hash: format!("0x{name}"),
+                    program_id: id.clone(),
+                    vk_hash: hash.clone(),
                 })
                 .collect(),
         };
-        file.check_embedded(&app_id, &embedded, true).unwrap();
-        assert!(file.check_embedded(&app_id, &embedded, false).is_err(), "wrap mode must match");
-        assert!(file.check_embedded(APP_ID, &embedded, true).is_err(), "app id must match");
+        file.check_embedded(&app_id, &embedded, &id).unwrap();
+        assert!(file.check_embedded(&app_id, &embedded, &"ff".repeat(32)).is_err());
+        let mut wrong = file.clone();
+        wrong.program_id_version = 1;
+        assert!(wrong.check_embedded(&app_id, &embedded, &id).is_err());
+        let mut wrong = file.clone();
+        wrong.programs[0].program_id.clear();
+        assert!(wrong.check_embedded(&app_id, &embedded, &id).is_err());
+        assert!(file.check_embedded(APP_ID, &embedded, &id).is_err(), "app id must match");
         let mut other = embedded.clone();
         other[1].1 = "04".repeat(32);
-        assert!(file.check_embedded(&app_id, &other, true).is_err());
+        assert!(file.check_embedded(&app_id, &other, &id).is_err());
 
         let elf = b"elf";
         let mut with_elf = file.clone();
         with_elf.programs[0].elf_sha256 = sha256_hex(elf);
-        verify_program(&with_elf, elf, "0xwatchtower").unwrap();
+        verify_program(&with_elf, elf, &hash).unwrap();
         assert!(verify_program(&with_elf, elf, "0xother").is_err());
         assert!(verify_program(&with_elf, b"unknown", "0xwatchtower").is_err());
     }

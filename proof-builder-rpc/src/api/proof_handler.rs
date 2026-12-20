@@ -247,10 +247,13 @@ pub(super) async fn post_operator_proof_task(
             api_result.set("ready");
             ok_response(OperatorProofResponse {
                 state: ProofTaskState::Proven,
-                proof_data: Some(ProofData::load_proof_data(
-                    &operator_proof.path_to_proof.unwrap(),
-                    ProofType::Operator,
-                )),
+                proof_data: Some(
+                    ProofData::load_proof_data(
+                        &operator_proof.path_to_proof.unwrap(),
+                        ProofType::Operator,
+                    )
+                    .api_error("READ_OPERATOR_PROOF_ERROR")?,
+                ),
                 error: None,
             })
         }
@@ -451,13 +454,13 @@ pub(super) async fn post_watchtower_proof_task(
             if watchtower_proof.proof_state == ProofState::Proven.to_i64()
                 && watchtower_proof.path_to_proof.is_some() =>
         {
+            let path = watchtower_proof.path_to_proof.unwrap();
+            let proof_data = ProofData::load_proof_data(&path, ProofType::Watchtower)
+                .api_error("READ_WATCHTOWER_PROOF_ERROR")?;
             api_result.set("ready");
             ok_response(WatchtowerProofResponse {
                 state: ProofTaskState::Proven,
-                proof_data: Some(ProofData::load_proof_data(
-                    &watchtower_proof.path_to_proof.unwrap(),
-                    ProofType::Watchtower,
-                )),
+                proof_data: Some(proof_data),
                 error: None,
             })
         }
