@@ -59,7 +59,6 @@ pub enum Settlement {
     Disprove,
     PubinDisprove,
     AssertTimeout,
-    AssertFundingTimeout,
     Watchtower,
     Guardian,
 }
@@ -472,6 +471,10 @@ mod tests {
                     settled: true,
                     recovery_pending,
                 };
+                // Elapsed blocks alone cannot settle a challenge awaiting Funding.
+                let waiting = Retention { terminal: None, ..retention(10_000, false) };
+                assert!(!sender.reclaim(&g, waiting).unwrap());
+                assert!(source.exists());
                 assert!(!sender.reclaim(&g, retention(107, false)).unwrap());
                 assert!(!sender.reclaim(&g, retention(108, true)).unwrap());
                 let guard = sender.reserve(&g, 0, 0).unwrap();
