@@ -6,7 +6,6 @@ use crate::{
         base::*,
         connector_a::ConnectorA,
         connector_b::ConnectorB,
-        connector_c::ConnectorC,
         kickoff_connectors::{GuardianConnector, KickoffConnector},
     },
     contexts::operator::OperatorContext,
@@ -52,16 +51,43 @@ impl KickoffTransaction {
         kickoff_connector: &KickoffConnector,
         connector_a: &ConnectorA,
         connector_b: &ConnectorB,
-        connector_c: &ConnectorC,
+        connector_c: &impl TaprootConnector,
         guardian_connector: &GuardianConnector,
         input_0: &Input,
         watchtower_num: usize,
         verifier_num: usize,
     ) -> Result<Self, Error> {
+        Self::with_budget(
+            kickoff_connector,
+            connector_a,
+            connector_b,
+            connector_c,
+            guardian_connector,
+            input_0,
+            max_watchtower_challenge_cost(watchtower_num),
+            max_pegout_cost(watchtower_num, verifier_num),
+        )
+    }
+
+    /// Construct the fixed template with amounts derived before graph signing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_budget(
+        kickoff_connector: &KickoffConnector,
+        connector_a: &ConnectorA,
+        connector_b: &ConnectorB,
+        connector_c: &impl TaprootConnector,
+        guardian_connector: &GuardianConnector,
+        input_0: &Input,
+        wci_budget: u64,
+        pegout_budget: u64,
+    ) -> Result<Self, Error> {
         let input_0_leaf = 0;
         let _input_0 = kickoff_connector.generate_taproot_leaf_tx_in(input_0_leaf, input_0);
 
-        if input_0.amount < Amount::from_sat(max_pegout_cost(watchtower_num, verifier_num)) {
+        let min = wci_budget
+            .checked_add(MIN_RELAY_FEE_KICKOFF + 3 * DUST_AMOUNT + super::base::P2A_AMOUNT)
+            .ok_or(Error::Transaction(InsufficientInputAmount))?;
+        if pegout_budget < min || input_0.amount < Amount::from_sat(pegout_budget) {
             return Err(Error::Transaction(InsufficientInputAmount));
         }
         let total_output_amount = input_0.amount - Amount::from_sat(MIN_RELAY_FEE_KICKOFF);
@@ -70,7 +96,7 @@ impl KickoffTransaction {
             script_pubkey: connector_a.generate_taproot_address().script_pubkey(),
         };
         let output_1 = TxOut {
-            value: Amount::from_sat(max_watchtower_challenge_cost(watchtower_num)),
+            value: Amount::from_sat(wci_budget),
             script_pubkey: connector_b.generate_taproot_address().script_pubkey(),
         };
         let output_3 = TxOut {

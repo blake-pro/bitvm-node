@@ -270,6 +270,15 @@ pub mod output_topology {
             anchor(watchtower_num) + 1
         }
 
+        /// The STARK join occupies the legacy anchor position immediately after F.
+        pub const fn completion(watchtower_num: usize) -> usize {
+            connector_f(watchtower_num) + 1
+        }
+
+        pub const fn stark_anchor(watchtower_num: usize) -> usize {
+            completion(watchtower_num) + 1
+        }
+
         pub const fn watchtower_num(output_num: usize) -> usize {
             if output_num < 3 {
                 0

@@ -1,5 +1,5 @@
 use bitcoin::{
-    absolute, consensus, Address, Amount, ScriptBuf, TapSighashType, Transaction, TxIn, TxOut,
+    absolute, consensus, Address, Amount, ScriptBuf, TapSighashType, Transaction, TxOut,
 };
 use musig2::{errors::SigningError, AggNonce, PartialSignature, SecNonce};
 use serde::{Deserialize, Serialize};
@@ -107,10 +107,35 @@ impl PrekickoffTransaction {
         input_0: Input,
         replenish_fee_inputs: Vec<Input>,
         replenish_fee_prev_outs: Vec<TxOut>,
-        // replenish_fee_prev_scripts: Vec<ScriptBuf>,
         fee_amount: u64,
         watchtower_num: usize,
         verifier_num: usize,
+    ) -> Result<Self, Error> {
+        Self::with_pegout_budget(
+            prev_prekickoff_connector,
+            force_skip_connector,
+            kickoff_connector,
+            prekickoff_connector,
+            input_0,
+            replenish_fee_inputs,
+            replenish_fee_prev_outs,
+            fee_amount,
+            max_pegout_cost(watchtower_num, verifier_num),
+        )
+    }
+
+    /// Construct the fixed template with amounts derived before graph signing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_pegout_budget(
+        prev_prekickoff_connector: &PrekickoffConnector,
+        force_skip_connector: &ForceSkipConnector,
+        kickoff_connector: &KickoffConnector,
+        prekickoff_connector: &PrekickoffConnector,
+        input_0: Input,
+        replenish_fee_inputs: Vec<Input>,
+        replenish_fee_prev_outs: Vec<TxOut>,
+        fee_amount: u64,
+        pegout_budget: u64,
     ) -> Result<Self, Error> {
         let mut input_amounts = vec![input_0.amount];
         let replenish_fee_input_amounts: Vec<Amount> =
@@ -121,25 +146,25 @@ impl PrekickoffTransaction {
         let _input_0 =
             prev_prekickoff_connector.generate_taproot_leaf_tx_in(input_0_leaf, &input_0);
         let mut txins = vec![_input_0];
-        let mut total_input_amount = input_0.amount;
-        txins.extend(
-            replenish_fee_inputs
+        if replenish_fee_inputs.len() != replenish_fee_prev_outs.len()
+            || replenish_fee_inputs
                 .iter()
-                .map(|input| {
-                    total_input_amount += input.amount;
-                    generate_default_tx_in(input)
-                })
-                .collect::<Vec<TxIn>>(),
-        );
-
-        if total_input_amount
-            < Amount::from_sat(
-                fee_amount
-                    + 2 * DUST_AMOUNT
-                    + P2A_AMOUNT
-                    + max_pegout_cost(watchtower_num, verifier_num),
-            )
+                .zip(&replenish_fee_prev_outs)
+                .any(|(input, prev)| input.amount != prev.value)
         {
+            return Err(Error::Other("mismatched replenishment inputs"));
+        }
+        let total_input_amount = input_amounts
+            .iter()
+            .try_fold(Amount::ZERO, |sum, amount| sum.checked_add(*amount))
+            .filter(|total| *total <= Amount::MAX_MONEY)
+            .ok_or(Error::Transaction(InsufficientInputAmount))?;
+        txins.extend(replenish_fee_inputs.iter().map(generate_default_tx_in));
+        let minimum = fee_amount
+            .checked_add(2 * DUST_AMOUNT + P2A_AMOUNT)
+            .and_then(|n| n.checked_add(pegout_budget))
+            .ok_or(Error::Transaction(InsufficientInputAmount))?;
+        if total_input_amount.to_sat() < minimum || pegout_budget < DUST_AMOUNT {
             return Err(Error::Transaction(InsufficientInputAmount));
         }
 
@@ -149,7 +174,7 @@ impl PrekickoffTransaction {
             script_pubkey: force_skip_connector.generate_taproot_address().script_pubkey(),
         };
         let output_1 = TxOut {
-            value: Amount::from_sat(max_pegout_cost(watchtower_num, verifier_num)),
+            value: Amount::from_sat(pegout_budget),
             script_pubkey: kickoff_connector.generate_taproot_address().script_pubkey(),
         };
         let output_3 = p2a_output();
@@ -166,7 +191,6 @@ impl PrekickoffTransaction {
 
         let prev_scripts =
             vec![prev_prekickoff_connector.generate_taproot_leaf_script(input_0_leaf)];
-        // prev_scripts.extend(replenish_fee_prev_scripts);
 
         Ok(PrekickoffTransaction {
             tx: Transaction {

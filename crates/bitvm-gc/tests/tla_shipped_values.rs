@@ -27,7 +27,6 @@ fn render() -> String {
          Networks == {\"Bitcoin\", \"Testnet4\", \"Signet\", \"Regtest\"}\n\n",
     );
     out += &record("ConnectorA", |n| tl(n).connector_a);
-    out += &record("ProverConnector", |n| tl(n).prover_connector);
     out += &record("ConnectorD", |n| tl(n).connector_d);
     out += &record("WatchtowerChallenge", |n| tl(n).watchtower_challenge);
     out += &record("OperatorAck", |n| tl(n).operator_ack);

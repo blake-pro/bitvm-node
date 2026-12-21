@@ -346,6 +346,169 @@ fn zip_nibbles_bytes32() -> Script {
     }
 }
 
+pub const PUBIN_WOTS_TRANSLATION_CHUNKS: usize = 11;
+pub const WOTS_TRANSLATION_CHAINS: usize = 10;
+pub const WOTS_TRANSLATION_K: usize = 7;
+pub const WOTS_TRANSLATION_W_MAX: usize = 56;
+pub type WotsTranslationNode = [u8; 20];
+pub type WotsTranslationChunkPubkey = [WotsTranslationNode; WOTS_TRANSLATION_CHAINS];
+
+/// Hash all 96 guest bytes without the legacy field mask.
+fn generate_guest_pubin_full_blake3_commitment() -> Script {
+    script! {
+        { generate_guest_pubin_blake3_input() }
+        { blake3_compute_script_with_limb(GUEST_PUBIN_NUM * 32, 4) }
+        { reverse_bytes_u4(32) }
+    }
+}
+
+/// Check the digit before OP_PICK can reach unrelated ACK or WOTS data.
+fn verify_wots_translation_chain_checked(end: &WotsTranslationNode) -> Script {
+    let w = WOTS_TRANSLATION_K + 1;
+    script! {
+        OP_DUP OP_0 OP_8 OP_WITHIN OP_VERIFY
+        OP_DUP OP_TOALTSTACK
+        OP_SWAP
+        for _ in 0..WOTS_TRANSLATION_K {
+            OP_DUP OP_HASH160
+        }
+        { w as u32 } OP_ROLL OP_PICK
+        { end.to_vec() } OP_EQUALVERIFY
+        for _ in 0..(w / 2) {
+            OP_2DROP
+        }
+    }
+}
+
+/// Pack eight little-endian digits and require zero padding in the final chunk.
+fn verify_wots_translation_chunk_to_bytes(
+    ends: &WotsTranslationChunkPubkey,
+    keep_third_byte: bool,
+) -> Script {
+    script! {
+        for end in ends {
+            { verify_wots_translation_chain_checked(end) }
+        }
+
+        OP_FROMALTSTACK OP_FROMALTSTACK
+        OP_DUP OP_ADD OP_DUP OP_ADD OP_DUP OP_ADD OP_ADD
+
+        OP_FROMALTSTACK
+        OP_DUP OP_ROT OP_ADD OP_SWAP // stack = acc' | d7
+        OP_FROMALTSTACK
+        OP_DUP { 3 } OP_ROLL OP_ADD // stack = d7 | d6 | acc''
+        OP_ROT OP_ROT // stack = acc'' | d7 | d6
+        OP_SWAP OP_DUP OP_ADD OP_DUP OP_ADD OP_DUP OP_ADD OP_ADD
+        OP_DUP OP_ADD OP_DUP OP_ADD // stack = acc'' | b2_hi (top)
+
+        OP_FROMALTSTACK // stack = acc | b2_hi | d5
+        OP_DUP { 3 } OP_ROLL OP_ADD // stack = b2_hi | d5 | acc'
+        OP_ROT OP_ROT // stack = acc' | b2_hi | d5
+        { 0 } OP_SWAP // stack = acc | b2_hi | c5=0 | rem=d5
+        OP_DUP { 4 } OP_GREATERTHANOREQUAL OP_IF
+            { 4 } OP_SUB OP_SWAP { 2 } OP_ADD OP_SWAP
+        OP_ENDIF
+        OP_DUP { 2 } OP_GREATERTHANOREQUAL OP_IF
+            { 2 } OP_SUB OP_SWAP { 1 } OP_ADD OP_SWAP
+        OP_ENDIF
+        OP_SWAP OP_ROT OP_ADD // stack = acc | d5_bit0 | b2 (top)
+        OP_ROT // stack = d5_bit0 | b2 | acc
+        OP_ROT // stack = b2 | acc | d5_bit0 (top)
+
+        OP_DUP OP_ADD OP_DUP OP_ADD OP_DUP OP_ADD // stack = b2 | acc | 8*d5_bit0
+        OP_FROMALTSTACK // stack = b2 | acc | 8*d5_bit0 | d4
+        OP_DUP { 3 } OP_ROLL OP_ADD // stack = b2 | 8*d5_bit0 | d4 | acc'
+        OP_ROT OP_ROT // stack = b2 | acc' | 8*d5_bit0 | d4
+        OP_ADD // stack = b2 | acc' | (8*d5_bit0 + d4)
+        OP_DUP OP_ADD OP_DUP OP_ADD OP_DUP OP_ADD // stack = b2 | acc' | (64*d5_bit0 + 8*d4)
+        OP_FROMALTSTACK // stack = b2 | acc' | (64*d5_bit0 + 8*d4) | d3
+        OP_DUP { 3 } OP_ROLL OP_ADD // stack = b2 | (64*d5_bit0 + 8*d4) | d3 | acc''
+        OP_ROT OP_ROT // stack = b2 | acc'' | (64*d5_bit0 + 8*d4) | d3
+        OP_ADD OP_DUP OP_ADD // stack = b2 | acc'' | b1_hi (top)
+
+        OP_FROMALTSTACK // stack = b2 | acc | b1_hi | d2
+        OP_DUP { 3 } OP_ROLL OP_ADD // stack = b2 | b1_hi | d2 | acc'
+        OP_ROT OP_ROT // stack = b2 | acc' | b1_hi | d2
+        OP_DUP { 4 } OP_GREATERTHANOREQUAL OP_IF
+            { 4 } OP_SUB { 1 }
+        OP_ELSE
+            { 0 }
+        OP_ENDIF
+        OP_ROT OP_ADD // stack = b2 | acc' | d2_lo2 | b1 (top)
+        OP_ROT // stack = b2 | d2_lo2 | b1 | acc'
+        OP_ROT // stack = b2 | b1 | acc' | d2_lo2 (top)
+
+        OP_DUP OP_ADD OP_DUP OP_ADD OP_DUP OP_ADD // 8*d2_lo2
+        OP_FROMALTSTACK // stack = b2 | b1 | acc | 8*d2_lo2 | d1
+        OP_DUP { 3 } OP_ROLL OP_ADD // stack = b2 | b1 | 8*d2_lo2 | d1 | acc'
+        OP_ROT OP_ROT // stack = b2 | b1 | acc' | 8*d2_lo2 | d1
+        OP_ADD OP_DUP OP_ADD OP_DUP OP_ADD OP_DUP OP_ADD // 64*d2_lo2 + 8*d1
+        OP_FROMALTSTACK // stack = b2 | b1 | acc' | (64*d2_lo2 + 8*d1) | d0
+        OP_DUP { 3 } OP_ROLL OP_ADD // stack = b2 | b1 | (64*d2_lo2 + 8*d1) | d0 | acc_final
+        { WOTS_TRANSLATION_W_MAX as u32 } OP_EQUALVERIFY
+        OP_ADD // stack = b2 | b1 | b0 (top)
+
+        if !keep_third_byte {
+            OP_ROT OP_0 OP_EQUALVERIFY
+        }
+    }
+}
+
+/// Accept a signed digest mismatch, wrong graph constant or a proven ACK omission.
+pub fn stark_public_input_mismatch(
+    guest_pubin_wots_pubkey: &OperatorCommitPubinPublicKey,
+    reveal0_pubin_chunks: &[WotsTranslationChunkPubkey; PUBIN_WOTS_TRANSLATION_CHUNKS],
+    constant_value: &[u8; 32],
+    hashes: &[LabelHash],
+) -> Script {
+    let chunk_scripts: Vec<Script> = reveal0_pubin_chunks
+        .iter()
+        .enumerate()
+        .map(|(idx, chunk_pk)| {
+            let keep_third = idx + 1 < PUBIN_WOTS_TRANSLATION_CHUNKS;
+            script! {
+                { verify_wots_translation_chunk_to_bytes(chunk_pk, keep_third) }
+                OP_TOALTSTACK // b0
+                OP_TOALTSTACK // b1
+                if keep_third {
+                    OP_TOALTSTACK // b2
+                }
+            }
+        })
+        .collect();
+
+    script! {
+        for chunk_script in chunk_scripts {
+            { chunk_script }
+        }
+
+        { Wots96::checksig_verify(guest_pubin_wots_pubkey) }
+
+        { 1 } OP_TOALTSTACK
+
+        { verify_hashlock_pubin_segment_dup(GUEST_PUBIN_INCLUDED_MAP_INDEX, hashes) }
+        OP_FROMALTSTACK OP_BOOLAND OP_TOALTSTACK
+
+        { verify_constant_pubin_segment_dup(GUEST_PUBIN_CONSTANT_INDEX, constant_value) }
+        OP_FROMALTSTACK OP_BOOLAND OP_TOALTSTACK
+
+
+        { generate_guest_pubin_full_blake3_commitment() }
+        { zip_nibbles_bytes32() }
+
+        // Roll computed bytes in the same order as the revealed digest on the altstack.
+        OP_FROMALTSTACK
+        for i in (0..32).rev() {
+            { i + 1 } OP_ROLL
+            OP_FROMALTSTACK // pops revealed_byte_i (starting at 31 down to 0)
+            OP_NUMEQUAL
+            OP_BOOLAND
+        }
+
+        OP_NOT
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

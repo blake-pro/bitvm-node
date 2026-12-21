@@ -1,8 +1,10 @@
-//! Regtest-only single-verifier STARK disputes. BABE remains separate until graph migration.
+//! Regtest-only single-verifier STARK disputes. Legacy graph callers remain separate until node cutover.
 pub mod adapter;
 pub mod input_scheme;
+pub mod publication;
 mod stream;
 pub mod validity_proof;
+pub mod watchtower;
 pub mod wots_translation;
 use anyhow::{Result, ensure};
 use bitcoin::{Network, PublicKey};

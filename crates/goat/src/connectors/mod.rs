@@ -9,4 +9,5 @@ pub mod connector_e;
 pub mod connector_f;
 pub mod connector_z;
 pub mod kickoff_connectors;
+pub mod stark;
 pub mod watchtower_connectors;

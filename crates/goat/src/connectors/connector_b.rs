@@ -49,7 +49,7 @@ impl TaprootConnector for ConnectorB {
         TaprootBuilder::new()
             .add_leaf(0, self.generate_taproot_leaf_0_script())
             .expect("Unable to add leaf 0")
-            .finalize(SECP256K1, self.operator_taproot_public_key)
+            .finalize(SECP256K1, *crate::scripts::UNSPENDABLE_TAPROOT_PUBLIC_KEY)
             .expect("Unable to finalize taproot")
     }
 

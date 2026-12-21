@@ -40,6 +40,7 @@ pub fn generate_pay_to_pubkey_script(public_key: &PublicKey) -> ScriptBuf {
     .compile()
 }
 
+/// Legacy inscription only. STARK Watchtowers use a NUMS Taproot envelope.
 pub fn generate_pay_to_pubkey_hash_with_inscription_script(
     public_key_hash: &PubkeyHash,
     timestamp: u32,

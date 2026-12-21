@@ -188,6 +188,51 @@ pub fn default_pegin_abandon_buffer_blocks(network: Network) -> u32 {
     }
 }
 
+/// Allow one direct dispute after Complete or the latest WCI evidence, before Take2.
+pub fn validate_stark_timelocks(network: Network, config: &TimelockConfig) -> Result<()> {
+    let budget = protocol_timing_budget(network);
+    let required = budget.disprove_window().saturating_add(1);
+    for (name, blocks) in [
+        ("connector_a", config.connector_a),
+        ("connector_d", config.connector_d),
+        ("connector_f", config.connector_f),
+        ("operator_ack", config.operator_ack),
+        ("operator_commit", config.operator_commit),
+        ("watchtower_challenge", config.watchtower_challenge),
+    ] {
+        ensure_bip68_height_based_sequence(name, blocks)?;
+        ensure_at_least(name, blocks, 1)?;
+    }
+    ensure_at_least("connector_a", config.connector_a, budget.action_window())?;
+    ensure_at_least(
+        "watchtower_challenge",
+        config.watchtower_challenge,
+        budget.watchtower_proof_window(),
+    )?;
+    ensure_gap_at_least(
+        "watchtower_challenge",
+        config.watchtower_challenge,
+        "operator_ack",
+        config.operator_ack,
+        budget.action_window(),
+    )?;
+    ensure_gap_at_least(
+        "operator_ack",
+        config.operator_ack,
+        "operator_commit",
+        config.operator_commit,
+        budget.confirmed_action_window(),
+    )?;
+    ensure_at_least("connector_d", config.connector_d, required)?;
+    ensure_gap_at_least(
+        "operator_commit",
+        config.operator_commit,
+        "connector_f",
+        config.connector_f,
+        required,
+    )
+}
+
 pub fn validate_timelock_config(network: Network, config: &TimelockConfig) -> Result<()> {
     let budget = protocol_timing_budget(network);
     for (name, value) in [

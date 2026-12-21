@@ -22,7 +22,7 @@
 (*     included bitmap (a public input checked against the ACKs on         *)
 (*     Bitcoin). Each supplied challenge must pass SPV and its signature.  *)
 (*     Then a claim whose commitment does not extract or parse, whose      *)
-(*     Groth16 proof fails, whose program is not authorized.watchtower or  *)
+(*     STARK proof fails, whose program is not authorized.watchtower or  *)
 (*     whose graph_id differs is skipped (`continue`), but its bit stays.  *)
 (*     The rest go through check_watchtower_claim_against_operator: a      *)
 (*     different genesis is Ok, the same genesis must have work <= and     *)
@@ -53,13 +53,13 @@ Values == 0..MaxValue
 \* The 68-byte layout is the only one the current decoder accepts; the
 \* pre-fix decoder accepted only the 36-byte one. "Unparsable" covers
 \* missing commitment outputs, truncated or extra bytes, bad version length.
-CurrentLayout == IF GenesisBound THEN "Genesis68" ELSE "Legacy36"
+CurrentLayout == IF GenesisBound THEN "Compact56Envelope68" ELSE "Legacy36"
 
 \* What the operator's proof reads of a challenge tx; meaningful only when
 \* spend = "Challenge".
 ChallengeClaims ==
     { c \in [spend: {"Challenge"},
-             layout: {"Genesis68", "Legacy36", "Unparsable"},
+             layout: {"Compact56Envelope68", "Legacy36", "Unparsable"},
              proof: {"Authorized", "OtherProgram", "Invalid"},
              graph: {"Same", "Other"},
              genesis: Geneses,

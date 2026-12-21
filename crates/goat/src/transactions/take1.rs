@@ -5,7 +5,7 @@ use musig2::{errors::SigningError, AggNonce, PartialSignature, SecNonce};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    connectors::{connector_b::ConnectorB, connector_c::ConnectorC},
+    connectors::connector_b::ConnectorB,
     contexts::base::BaseContext,
     error::{Error, TransactionError::InsufficientInputAmount},
     transactions::signing_musig2::{
@@ -58,7 +58,7 @@ impl Take1Transaction {
         connector_0: &Connector0,
         connector_a: &ConnectorA,
         connector_b: &ConnectorB,
-        connector_c: &ConnectorC,
+        connector_c: &impl TaprootConnector,
         guardian_connector: &GuardianConnector,
         input_0: Input,
         input_1: Input,
@@ -200,7 +200,7 @@ impl Take1Transaction {
 
     fn push_input_3_signature(
         &mut self,
-        connector_c: &ConnectorC,
+        connector_c: &impl TaprootConnector,
         input_3_sig: bitcoin::taproot::Signature,
     ) {
         let input_index = 3;
@@ -285,7 +285,7 @@ impl Take1Transaction {
     pub fn push_pre_sigs(
         &mut self,
         connector_0: &Connector0,
-        connector_c: &ConnectorC,
+        connector_c: &impl TaprootConnector,
         pre_sigs: [bitcoin::taproot::Signature; 2],
     ) {
         self.push_input_0_signature(connector_0, pre_sigs[0]);

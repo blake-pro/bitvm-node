@@ -81,7 +81,7 @@ impl TaprootConnector for WatchtowerChallengeConnector {
             .expect("Unable to add leaf 0")
             .add_leaf(1, self.generate_taproot_leaf_1_script())
             .expect("Unable to add leaf 1")
-            .finalize(SECP256K1, self.watchtower_taproot_public_key)
+            .finalize(SECP256K1, *crate::scripts::UNSPENDABLE_TAPROOT_PUBLIC_KEY)
             .expect("Unable to finalize taproot")
     }
 
@@ -187,7 +187,7 @@ impl TaprootConnector for AckConnector {
             .expect("Unable to add leaf 1")
             .add_leaf(1, self.generate_taproot_leaf_2_script())
             .expect("Unable to add leaf 2")
-            .finalize(SECP256K1, self.n_of_n_taproot_public_key)
+            .finalize(SECP256K1, *crate::scripts::UNSPENDABLE_TAPROOT_PUBLIC_KEY)
             .expect("Unable to finalize taproot")
     }
 

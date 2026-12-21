@@ -14,7 +14,7 @@
 (*   - run_with_history_check (the other lane): node_available_pbtc_update *)
 (*     (balances), spv_header_hash_update, the gateway history check, then *)
 (*     only when history is synced pegin_request_monitor and               *)
-(*     scan_answer_windows. swap/inbox/babe cleanups behave like "spv".    *)
+(*     scan_answer_windows. swap/inbox/GC cleanups behave like "spv".    *)
 (*   - run_subtask_with_timeout: every sub-task has a budget; timeout,     *)
 (*     error and panic all end the sub-task as failed and later sub-tasks  *)
 (*     still run. A lane round with a failure is reported "failed"; a      *)
@@ -389,4 +389,12 @@ PagingRotates ==
     [][\A t \in Paged :
          (item[t] = 0 /\ item'[t] # 0 /\ cur[t] # 0) => item'[t] # cur[t]]_vars
 
+\* Retention is independent of the periodic sweep and of Funding age.
+MayReclaim(terminal,depth,readers) ==
+    terminal \in {"Take1","Take2","Disprove","AssertTimeout"} /\ depth >= 2 /\ readers = 0
+NoEarlyGc ==
+    \A state \in {"Challenge","Funding","Partial","Complete","Take1","Take2","Disprove","AssertTimeout"},
+       depth \in 0..2, readers \in 0..1 :
+       MayReclaim(state,depth,readers) =>
+           state \notin {"Challenge","Funding","Partial","Complete"} /\ readers = 0 /\ depth >= 2
 ====

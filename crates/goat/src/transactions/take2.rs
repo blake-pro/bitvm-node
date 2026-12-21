@@ -12,7 +12,7 @@ use crate::{
 use super::{
     super::{
         connectors::{
-            base::*, connector_0::Connector0, connector_d::ConnectorD, connector_f::ConnectorF,
+            base::*, connector_0::Connector0, connector_f::ConnectorF,
             kickoff_connectors::GuardianConnector,
         },
         contexts::{committee::CommitteeContext, operator::OperatorContext},
@@ -56,7 +56,7 @@ impl Take2Transaction {
     #[allow(clippy::too_many_arguments)]
     pub fn new_for_validation(
         connector_0: &Connector0,
-        connector_d: &ConnectorD,
+        connector_d: &impl TaprootConnector,
         connector_f: &ConnectorF,
         guardian_connector: &GuardianConnector,
         input_0: Input,
@@ -213,7 +213,7 @@ impl Take2Transaction {
         self.push_input_0_signature(connector_0, pre_sigs[0]);
     }
 
-    pub fn sign_input_1(&mut self, context: &OperatorContext, connector_d: &ConnectorD) {
+    pub fn sign_input_1(&mut self, context: &OperatorContext, connector_d: &impl TaprootConnector) {
         let input_index = 1;
         pre_sign_taproot_input_default(
             self,

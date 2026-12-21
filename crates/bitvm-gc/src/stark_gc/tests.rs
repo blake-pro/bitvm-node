@@ -68,6 +68,56 @@ fn public_only_evaluation_and_graph_binding() {
             .is_ok()
         };
         assert!(verify(&artifacts, &m));
+        if id == 1 {
+            use bitcoin::{
+                Amount, OutPoint, Txid,
+                hashes::Hash,
+                secp256k1::{Keypair, SECP256K1},
+            };
+            use goat::{
+                transactions::base::Input,
+                wots::{Wots, Wots96},
+            };
+            let n = Keypair::from_secret_key(SECP256K1, &SecretKey::from_slice(&[3; 32]).unwrap());
+            let accepted = accept(
+                NET,
+                &g,
+                &c,
+                &m,
+                m.commitment,
+                m.statement.reject_hash,
+                artifacts.each_ref().map(Cursor::new),
+            )
+            .unwrap();
+            let terms = publication::Terms {
+                committee: n.x_only_public_key().0,
+                towers: &[(key(4).inner.x_only_public_key().0, [5; 20])],
+                guest: &Wots96::generate_public_key(&Wots96::generate_secret_key()),
+                genesis: Txid::all_zeros(),
+                gateway: [6; 20],
+                timeout: 12.try_into().unwrap(),
+            };
+            let budget = publication::kickoff_budget(c.layout(), 1).unwrap();
+            let parent = Input {
+                outpoint: OutPoint::new(Txid::all_zeros(), 1),
+                amount: Amount::from_sat(budget),
+            };
+            let publication = accepted.publication(NET, parent, &terms).unwrap();
+            let reveal = &publication.reveals[0];
+            let sigs = (0..reveal.unsigned().input.len())
+                .map(|i| bitcoin::taproot::Signature {
+                    signature: SECP256K1.sign_schnorr_no_aux_rand(&reveal.message(i).unwrap(), &n),
+                    sighash_type: bitcoin::TapSighashType::All,
+                })
+                .collect::<Vec<_>>();
+            let signed = reveal.finalize(&sigs, &stacks).unwrap();
+            assert!(
+                accepted
+                    .evaluate(&publication.reveal_stacks(&[signed]).unwrap())
+                    .unwrap()
+                    .is_none()
+            );
+        }
         assert!(m.check(NET, &graph(id + 2, &c), c.layout()).is_err());
         assert!(m.check(Some("signet"), &g, c.layout()).is_err());
         for i in 0..3 {

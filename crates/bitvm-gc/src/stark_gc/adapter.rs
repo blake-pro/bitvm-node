@@ -263,7 +263,7 @@ pub fn verify_object(reader: &mut (impl Read + Seek), object: Object) -> Result<
 /// The verifier owns only the agreed public data and a local circuit.
 pub struct Accepted<'a, R> {
     circuit: &'a Circuit,
-    statement: &'a Statement,
+    manifest: &'a Manifest,
     keys: Vec<ChunkKey>,
     table: BufReader<R>,
     gates: BufReader<R>,
@@ -298,7 +298,7 @@ pub fn accept<'a, R: Read + Seek>(
     w::check_key(&keys).map_err(|pair| anyhow::anyhow!("invalid WOTS ends {pair:?}"))?;
     Ok(Accepted {
         circuit,
-        statement: &manifest.statement,
+        manifest,
         keys,
         table: BufReader::with_capacity(1 << 20, table),
         gates: BufReader::with_capacity(1 << 20, gates),
@@ -306,10 +306,28 @@ pub fn accept<'a, R: Read + Seek>(
 }
 
 impl<R: Read> Accepted<'_, R> {
+    /// Build from the checked local circuit and manifest without serializing the WOTS object.
+    pub fn publication(
+        &self,
+        configured: Option<&str>,
+        kickoff: goat::transactions::base::Input,
+        terms: &super::publication::Terms<'_>,
+    ) -> Result<super::publication::Publication> {
+        super::publication::Publication::build(
+            configured,
+            &self.manifest.statement.graph,
+            self.circuit.layout(),
+            self.manifest,
+            &self.keys,
+            kickoff,
+            terms,
+        )
+    }
+
     /// Decode the WOTS stack of each Reveal input, excluding authorization and Taproot items.
     /// Return a reject preimage only when it opens the previously agreed D lock.
     pub fn evaluate(mut self, stacks: &[Vec<Vec<u8>>]) -> Result<Option<[u8; 16]>> {
-        let layout = self.statement.layout;
+        let layout = self.manifest.statement.layout;
         ensure!(
             stacks.len() == self.keys.len().div_ceil(MAX_CHUNKS_PER_INPUT),
             "wrong reveal count"
@@ -334,10 +352,11 @@ impl<R: Read> Accepted<'_, R> {
         }
         let (valid, label) = self.circuit.program.run(
             Mode::Evaluate(&mut self.gates),
-            self.statement.constants.map(S),
+            self.manifest.statement.constants.map(S),
             &inputs,
         )?;
-        let opens = hash160::Hash::hash(&label.0).to_byte_array() == self.statement.reject_hash;
+        let opens =
+            hash160::Hash::hash(&label.0).to_byte_array() == self.manifest.statement.reject_hash;
         ensure!(valid != opens, "inconsistent output commitment");
         Ok(opens.then_some(label.0))
     }

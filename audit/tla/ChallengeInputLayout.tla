@@ -200,4 +200,15 @@ ValidChallengeProvable == Mined => CircuitAccepts
 NonAcpLayoutFrozen ==
     (Mined /\ sigType \notin AcpTypes) => ConnIdx = signedIdx
 
+\* Compact headers contain a zero-based input index. The guest authenticates
+\* the script and prevout at that exact index, even when ACP moves the connector.
+EnvelopeUsable(idx, envelope) ==
+    /\ idx < Len(ins)
+    /\ ins[idx+1] = envelope
+    /\ idx+1 # ConnIdx
+EnvelopeIndexChecked ==
+    (Mined /\ sigType = "ALL|ACP") =>
+        \A idx \in 0..MaxInputs, envelope \in ({ins[j] : j \in 1..Len(ins)} \ {Conn}) :
+           EnvelopeUsable(idx,envelope) <=>
+               (\E i \in 1..Len(ins) : i = idx+1 /\ ins[i] = envelope /\ i # ConnIdx)
 ====

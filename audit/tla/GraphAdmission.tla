@@ -63,7 +63,7 @@ Boundaries == {"Create", "Finalized", "VerifierRecv", "Pull"}
 (*                   overflow or exceed MAX_MONEY (checked_money_sum)      *)
 (*   LengthMismatch  watchtower hashlocks, verifier slots, final-message   *)
 (*                   hashlocks or replenish inputs vs prev-outs            *)
-Defects == {"EmptyCommittee", "AmountOverflow", "LengthMismatch"}
+Defects == {"EmptyCommittee", "AmountOverflow", "LengthMismatch", "WrongVerifierCount", "WrongManifest", "OversizedFunding"}
 \* Defects in the instance parameters (the part compared with GoatChain).
 InstanceDefects == {"EmptyCommittee", "AmountOverflow"}
 \* Defects that panicked in reconstruction before the fix (the admission

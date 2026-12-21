@@ -49,7 +49,7 @@ impl TaprootConnector for GuardianConnector {
         TaprootBuilder::new()
             .add_leaf(0, self.generate_taproot_leaf_0_script())
             .expect("Unable to add leaf 0")
-            .finalize(SECP256K1, self.operator_taproot_public_key)
+            .finalize(SECP256K1, *crate::scripts::UNSPENDABLE_TAPROOT_PUBLIC_KEY)
             .expect("Unable to finalize taproot")
     }
 
@@ -97,7 +97,7 @@ impl TaprootConnector for PrekickoffConnector {
         TaprootBuilder::new()
             .add_leaf(0, self.generate_taproot_leaf_0_script())
             .expect("Unable to add leaf 0")
-            .finalize(SECP256K1, self.operator_taproot_public_key)
+            .finalize(SECP256K1, *crate::scripts::UNSPENDABLE_TAPROOT_PUBLIC_KEY)
             .expect("Unable to finalize taproot")
     }
 
@@ -145,7 +145,7 @@ impl TaprootConnector for KickoffConnector {
         TaprootBuilder::new()
             .add_leaf(0, self.generate_taproot_leaf_0_script())
             .expect("Unable to add leaf 0")
-            .finalize(SECP256K1, self.operator_taproot_public_key)
+            .finalize(SECP256K1, *crate::scripts::UNSPENDABLE_TAPROOT_PUBLIC_KEY)
             .expect("Unable to finalize taproot")
     }
 
@@ -196,7 +196,7 @@ impl TaprootConnector for ForceSkipConnector {
         TaprootBuilder::new()
             .add_leaf(0, self.generate_taproot_leaf_0_script())
             .expect("Unable to add leaf 0")
-            .finalize(SECP256K1, self.n_of_n_taproot_public_key)
+            .finalize(SECP256K1, *crate::scripts::UNSPENDABLE_TAPROOT_PUBLIC_KEY)
             .expect("Unable to finalize taproot")
     }
 

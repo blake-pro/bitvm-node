@@ -6,6 +6,7 @@ version = { workspace = true }
 [dependencies]
 bitvm = { workspace = true }
 goat = { workspace = true }
+bitcoin-light-client-circuit.workspace = true
 serde = { workspace = true }
 sha2 = { workspace = true }
 hkdf = { workspace = true }

@@ -174,6 +174,28 @@ impl WatchtowerChallengeInitTransaction {
         ack_connectors: &[AckConnector],
         input_0: Input,
     ) -> Result<Self, Error> {
+        Self::with_completion(
+            connector_b,
+            connector_e,
+            connector_f,
+            watchtower_challenge_connectors,
+            ack_connectors,
+            input_0,
+            None,
+        )
+    }
+
+    /// Construct the fixed template with amounts derived before graph signing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_completion(
+        connector_b: &ConnectorB,
+        connector_e: &ConnectorE,
+        connector_f: &ConnectorF,
+        watchtower_challenge_connectors: &[WatchtowerChallengeConnector],
+        ack_connectors: &[AckConnector],
+        input_0: Input,
+        completion: Option<TxOut>,
+    ) -> Result<Self, Error> {
         if watchtower_challenge_connectors.len() != ack_connectors.len() {
             return Err(Error::Other("watchtower challenge and ACK connector counts differ"));
         }
@@ -181,8 +203,13 @@ impl WatchtowerChallengeInitTransaction {
         let input_0_leaf = 0;
         let _input_0 = connector_b.generate_taproot_leaf_tx_in(input_0_leaf, &input_0);
 
+        let extra = completion.as_ref().map_or(0, |o| o.value.to_sat());
         if input_0.amount
-            < Amount::from_sat(max_watchtower_challenge_cost(watchtower_challenge_connectors.len()))
+            < Amount::from_sat(
+                max_watchtower_challenge_cost(watchtower_challenge_connectors.len())
+                    .checked_add(extra)
+                    .ok_or(Error::Transaction(InsufficientInputAmount))?,
+            )
         {
             return Err(Error::Transaction(InsufficientInputAmount));
         }
@@ -217,12 +244,13 @@ impl WatchtowerChallengeInitTransaction {
         let anchor_output = p2a_output();
         total_output_amount = total_output_amount - connector_e_output.value - anchor_output.value;
         let connector_f_output = TxOut {
-            value: total_output_amount,
+            value: total_output_amount - Amount::from_sat(extra),
             script_pubkey: connector_f.generate_taproot_address().script_pubkey(),
         };
 
         txouts.push(connector_e_output);
         txouts.push(connector_f_output);
+        txouts.extend(completion);
         txouts.push(anchor_output);
 
         Ok(WatchtowerChallengeInitTransaction {
@@ -290,12 +318,23 @@ impl WatchtowerChallengeInitTransaction {
         )
     }
 
+    /// Only the STARK layout has an extra join output before the anchor.
+    pub fn completion_input(&self) -> Result<Input, Error> {
+        let count = self.tx.output.len();
+        if count < 4 || !count.is_multiple_of(2) {
+            return Err(Error::Other("missing WCI completion output"));
+        }
+        use output_topology::watchtower_challenge_init as layout;
+        tx_output_input(&self.tx, layout::completion(layout::watchtower_num(count)))
+    }
+
     pub fn anchor_input(&self) -> Result<Input, Error> {
-        let watchtower_num =
-            output_topology::watchtower_challenge_init::watchtower_num(self.tx.output.len());
+        use output_topology::watchtower_challenge_init as layout;
+        let count = self.tx.output.len();
+        let n = layout::watchtower_num(count);
         tx_output_input(
             &self.tx,
-            output_topology::watchtower_challenge_init::anchor(watchtower_num),
+            if count.is_multiple_of(2) { layout::stark_anchor(n) } else { layout::anchor(n) },
         )
     }
 }

@@ -57,7 +57,6 @@ pub enum Settlement {
     Take1,
     Take2,
     Disprove,
-    PubinDisprove,
     AssertTimeout,
     Watchtower,
     Guardian,

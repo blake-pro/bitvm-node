@@ -722,6 +722,52 @@ fn key_agg_context(committee_pubkeys: &[PublicKey]) -> Result<KeyAggContext> {
     KeyAggContext::new(pubkeys).map_err(|e| anyhow::anyhow!("invalid committee key set: {e}"))
 }
 
+/// Consume a fresh committee nonce for one fixed Reveal, Complete or timeout input.
+pub fn stark_partial_signature(
+    template: &crate::stark_gc::publication::Template,
+    index: usize,
+    keys: &[PublicKey],
+    member: &Keypair,
+    nonce: SecNonce,
+    aggregate: &AggNonce,
+) -> Result<PartialSignature> {
+    let ctx = key_agg_context(keys)?;
+    let key: secp256k1::PublicKey = ctx.aggregated_pubkey();
+    ensure!(key.x_only_public_key().0 == template.signer(), "wrong template signer");
+    Ok(musig2::sign_partial(
+        &ctx,
+        member.secret_key(),
+        nonce,
+        aggregate,
+        template.message(index)?.as_ref(),
+    )?)
+}
+
+/// Verify every participant against the ordered public nonces and aggregate one ALL signature.
+pub fn stark_aggregate_signature(
+    template: &crate::stark_gc::publication::Template,
+    index: usize,
+    keys: &[PublicKey],
+    nonces: &[PubNonce],
+    partials: &[PartialSignature],
+) -> Result<TaprootSignature> {
+    ensure!(
+        keys.len() == nonces.len() && keys.len() == partials.len(),
+        "missing committee signature"
+    );
+    let ctx = key_agg_context(keys)?;
+    let key: secp256k1::PublicKey = ctx.aggregated_pubkey();
+    ensure!(key.x_only_public_key().0 == template.signer(), "wrong template signer");
+    let digest = *template.message(index)?.as_ref();
+    let aggregate = AggNonce::sum(nonces);
+    for ((key, nonce), partial) in keys.iter().zip(nonces).zip(partials) {
+        verify_partial(&ctx, *partial, &aggregate, key.inner, nonce, digest)?;
+    }
+    let signature =
+        musig2::aggregate_partial_signatures(&ctx, &aggregate, partials.iter().copied(), digest)?;
+    Ok(TaprootSignature { signature, sighash_type: TapSighashType::All })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn verify_taproot_partial_signature(
     committee_pubkeys: &[PublicKey],

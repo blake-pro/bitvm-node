@@ -103,9 +103,12 @@ zkm-primitives = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37
 zkm-zkvm = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8", features = ["verify"] }
 zkm-recursion-core = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8" }
 zkm-pcs = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8" }
+zkm-binary-recursion = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8" }
+zkm-binary-stark = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8" }
 # Must match Ziren's own Plonky3 spec exactly, or the field types differ from Ziren's.
 p3-bn254-fr = { git = "https://github.com/ProjectZKM/Plonky3", rev = "c37bfaabd5aa3b90fe261c8ab1af2753490b5940", package = "p3-bn254" }
 p3-field = { git = "https://github.com/ProjectZKM/Plonky3", rev = "c37bfaabd5aa3b90fe261c8ab1af2753490b5940" }
+p3-multi-stark = { git = "https://github.com/ProjectZKM/Plonky3", rev = "c37bfaabd5aa3b90fe261c8ab1af2753490b5940" }
 
 
 bitvm-lib = { package = "bitvm-gc", path = "crates/bitvm-gc" }
