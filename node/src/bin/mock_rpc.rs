@@ -14,7 +14,7 @@ use bitvm_lib::actors::Actor;
 use bitvm_noded::clock::current_time_secs;
 use bitvm_noded::env::{
     ENV_BITCOIN_NETWORK, ENV_BITVM_SECRET, ENV_GOAT_ADDRESS, ENV_GOAT_GATEWAY_CONTRACT_ADDRESS,
-    ENV_GOAT_NETWORK, ENV_GOAT_SWAP_CONTRACT_ADDRESS,
+    ENV_GOAT_NETWORK, ENV_GOAT_SWAP_CONTRACT_ADDRESS, validate_stark_network,
 };
 use bitvm_noded::metrics_service::MetricsState;
 use bitvm_noded::rpc_service::{self, AppState};
@@ -86,7 +86,7 @@ fn set_env_default(key: &str, value: &str) {
 
 fn configure_mock_env() {
     set_env_default("RUST_LOG", "info");
-    set_env_default(ENV_BITCOIN_NETWORK, "testnet4");
+    set_env_default(ENV_BITCOIN_NETWORK, "regtest");
     set_env_default(ENV_GOAT_NETWORK, "test");
     set_env_default(ENV_GOAT_GATEWAY_CONTRACT_ADDRESS, MOCK_GATEWAY_CONTRACT);
     set_env_default(ENV_GOAT_SWAP_CONTRACT_ADDRESS, MOCK_SWAP_CONTRACT);
@@ -149,8 +149,8 @@ fn seeded_bridge_in_instance(
     let utxo = vec![Utxo { txid: [utxo_byte; 32], vout: 0, amount_sats: amount as u64 }];
     Ok(Instance {
         instance_id,
-        network: Network::Testnet4.to_string(),
-        from_addr: get_rand_btc_address_p2wpkh(Network::Testnet4),
+        network: Network::Regtest.to_string(),
+        from_addr: get_rand_btc_address_p2wpkh(Network::Regtest),
         to_addr: mock_goat_addr(0x31),
         amount,
         fees: UInt64Array3([1_000, 2_000, 3_000]),
@@ -158,8 +158,8 @@ fn seeded_bridge_in_instance(
         status: status.to_string(),
         goat_tx_hash: mock_tx_hash(0xa1),
         goat_tx_height: 123_456,
-        user_change_addr: get_rand_btc_address_p2wpkh(Network::Testnet4),
-        user_refund_addr: get_rand_btc_address_p2wpkh(Network::Testnet4),
+        user_change_addr: get_rand_btc_address_p2wpkh(Network::Regtest),
+        user_refund_addr: get_rand_btc_address_p2wpkh(Network::Regtest),
         pegin_data_tx_hash: mock_tx_hash(0xa2),
         post_pegin_txhash: Some(mock_tx_hash(0xa3)),
         status_updated_at: now - 120,
@@ -172,11 +172,11 @@ fn seeded_bridge_in_instance(
 fn seeded_swap_escrow(escrow_hash: String, now: i64) -> SwapEscrow {
     SwapEscrow {
         escrow_hash,
-        network: Network::Testnet4.to_string(),
+        network: Network::Regtest.to_string(),
         status: SwapEscrowStatus::Initialize.to_string(),
         offerer_addr: mock_goat_addr(0x41),
         claimer_addr: mock_goat_addr(0x42),
-        btc_addr: get_rand_btc_address_p2wpkh(Network::Testnet4),
+        btc_addr: get_rand_btc_address_p2wpkh(Network::Regtest),
         token: mock_goat_addr(0x43),
         amount: "25000000".to_string(),
         refund_deadline: now + 3_600,
@@ -207,7 +207,7 @@ fn seeded_graph(
         instance_id,
         kickoff_index,
         from_addr: from_addr.to_string(),
-        to_addr: get_rand_btc_address_p2wpkh(Network::Testnet4),
+        to_addr: get_rand_btc_address_p2wpkh(Network::Regtest),
         amount: 10_000_000,
         challenge_amount: 1_000_000,
         status: status.to_string(),
@@ -373,6 +373,7 @@ async fn seed_mock_data(
 async fn main() -> Result<()> {
     dotenv::dotenv().ok();
     configure_mock_env();
+    validate_stark_network(Network::Regtest)?;
     let _ = tracing_subscriber::fmt().with_env_filter(EnvFilter::from_default_env()).try_init();
 
     let opts = Opts::parse();

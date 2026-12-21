@@ -823,14 +823,7 @@ async fn disprove(deps: &JobDeps, graph: &BitvmGcGraph, complete: Txid) -> Resul
     let stacks = p.reveal_stacks(&reveals)?;
     let rt = StarkRuntime::get()?;
     let m = &slot.manifest;
-    let label = rt.store.verify(
-        &m.statement.graph,
-        &rt.circuit,
-        m,
-        m.commitment,
-        m.statement.reject_hash,
-        Some(&stacks),
-    )?;
+    let label = rt.verify_async(m.clone(), Some(stacks.clone())).await?;
     let (acks, guest);
     let evidence = if let Some(label) = label {
         Evidence::Reject(label)
@@ -1254,18 +1247,9 @@ async fn prover_assert(deps: &JobDeps, graph: BitvmGcGraph) -> Result<Step> {
             })
             .collect::<Result<Vec<_>>>()?;
         let rt = StarkRuntime::get()?;
-        let m = &graph.parameters.gc_data[0].manifest;
+        let m = graph.parameters.gc_data[0].manifest.clone();
         anyhow::ensure!(
-            rt.store
-                .verify(
-                    &m.statement.graph,
-                    &rt.circuit,
-                    m,
-                    m.commitment,
-                    m.statement.reject_hash,
-                    Some(&stacks)
-                )?
-                .is_none(),
+            rt.verify_async(m, Some(stacks)).await?.is_none(),
             "operator assignment rejected"
         );
     }

@@ -278,7 +278,7 @@ pub async fn validate_init_graph_base(
     .await?;
 
     // Rebuild only after basic checks and chain binding have passed.
-    crate::gc_artifact_store::StarkRuntime::get()?.check(&graph.parameters)?;
+    crate::gc_artifact_store::StarkRuntime::get()?.check_async(graph.parameters.clone()).await?;
     let full_graph = BitvmGcGraph::from_simplified(graph)
         .map_err(|e| SpecialError::InvalidGraph(format!("invalid graph structure: {e}")))?;
     validate_prekickoff_continuity(local_db, &full_graph).await?;
@@ -461,7 +461,25 @@ pub async fn validate_finalized_graph(
     .await?;
 
     // Rebuild and verify signatures only after binding to both chains.
-    crate::gc_artifact_store::StarkRuntime::get()?.check(&graph.parameters)?;
+    let rt = crate::gc_artifact_store::StarkRuntime::get()?;
+    if rt.tables_reclaimed(&graph.parameters)? {
+        let withdraw_status = goat_client
+            .gateway_get_withdraw_data(&graph.parameters.graph_id)
+            .await
+            .context("query withdraw status for finalized graph with reclaimed STARK tables")?
+            .status;
+        if matches!(
+            withdraw_status,
+            client::goat_chain::WithdrawStatus::Complete
+                | client::goat_chain::WithdrawStatus::Disproved
+        ) {
+            rt.check_keys_async(graph.parameters.clone()).await?;
+        } else {
+            rt.check_async(graph.parameters.clone()).await?;
+        }
+    } else {
+        rt.check_async(graph.parameters.clone()).await?;
+    }
     let full_graph = BitvmGcGraph::from_simplified(graph)
         .map_err(|e| SpecialError::InvalidGraph(format!("invalid graph structure: {e}")))?;
     verify_graph_operator_pre_signatures(&full_graph)

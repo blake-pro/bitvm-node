@@ -129,7 +129,8 @@ async fn check_terminal(
         settled: true,
         recovery_pending: false,
     };
-    if rt.store.reclaim(&graph.parameters.gc_data[0].manifest, state)? {
+    let manifest = graph.parameters.gc_data[0].manifest.clone();
+    if tokio::task::spawn_blocking(move || rt.store.reclaim(&manifest, state)).await?? {
         tracing::info!(graph_id=%id,"reclaimed settled STARK tables");
     }
     Ok(())

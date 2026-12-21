@@ -99,12 +99,15 @@ impl GcArtifactStore {
             .read(true)
             .write(true)
             .open(self.root.join(format!("{}.lock", g.id())))?;
-        lock.try_lock().context("GC graph busy")?;
+        lock.try_lock().map_err(|error| {
+            crate::error::SpecialError::BackendLag(format!("GC graph busy: {error}"))
+        })?;
         let mut usage = self.usage.lock().unwrap_or_else(|e| e.into_inner());
-        ensure!(
-            usage.jobs < self.limits.io_jobs && self.limits.memory_bytes - usage.memory >= memory,
-            "GC resource quota exhausted"
-        );
+        if usage.jobs >= self.limits.io_jobs || self.limits.memory_bytes - usage.memory < memory {
+            anyhow::bail!(crate::error::SpecialError::BackendLag(
+                "GC resource quota exhausted".to_string()
+            ));
+        }
         usage.jobs += 1;
         usage.memory += memory;
         drop(usage);
@@ -124,7 +127,9 @@ impl GcArtifactStore {
         let disk = disk.saturating_add(disk / 5);
         if available.saturating_sub(self.limits.disk_floor).saturating_sub(usage.disk) < disk {
             tracing::warn!(graph=%g.id(),available,disk,"GC disk quota exceeded");
-            anyhow::bail!("GC disk quota exceeded");
+            anyhow::bail!(crate::error::SpecialError::BackendLag(
+                "GC disk quota exceeded".to_string()
+            ));
         }
         usage.disk += disk;
         guard.disk += disk;
@@ -144,7 +149,7 @@ impl GcArtifactStore {
     }
 
     /// Keep the local descriptor and the agreed transcript in sync across restarts.
-    fn open_manifest(&self, manifest: &Manifest) -> Result<[File; 3]> {
+    fn open_manifest_dir(&self, manifest: &Manifest) -> Result<PathBuf> {
         let dir = self.root.join(manifest.prefix());
         let mut json = Vec::new();
         File::open(dir.join("manifest.json"))?.take(8193).read_to_end(&mut json)?;
@@ -152,6 +157,11 @@ impl GcArtifactStore {
             json.len() <= 8192 && serde_json::from_slice::<Manifest>(&json)? == *manifest,
             "wrong GC manifest"
         );
+        Ok(dir)
+    }
+
+    fn open_manifest(&self, manifest: &Manifest) -> Result<[File; 3]> {
+        let dir = self.open_manifest_dir(manifest)?;
         open_files(&dir)
     }
 
@@ -255,6 +265,37 @@ impl GcArtifactStore {
         })
     }
 
+    /// True when `manifest.json` and `wots.bin` remain locally after table reclamation.
+    pub fn tables_reclaimed(&self, manifest: &Manifest) -> Result<bool> {
+        let dir = self.root.join(manifest.prefix());
+        Ok(dir.join("manifest.json").try_exists()?
+            && dir.join(OBJECTS[0]).try_exists()?
+            && !dir.join(OBJECTS[1]).try_exists()?
+            && !dir.join(OBJECTS[2]).try_exists()?)
+    }
+
+    /// Validate retained `manifest.json` and `wots.bin` for a settled graph after cleanup.
+    pub fn verify_keys_only(&self, g: &Graph, circuit: &Circuit, m: &Manifest) -> Result<()> {
+        let network = crate::env::stark_network()?;
+        m.check(Some(&network), g, circuit.layout())?;
+        ensure!(g.circuit() == circuit.id(), "GC agreement mismatch");
+        let _guard = self.reserve(g, 0, sizes(circuit.layout())[0].max(1 << 20))?;
+        let dir = self.open_manifest_dir(m)?;
+        let mut file = File::open(dir.join(OBJECTS[0]))?;
+        verify_object(&mut file, m.statement.objects[0])?;
+        let mut reader = std::io::BufReader::new(file);
+        let mut keys = vec![
+            [[0u8; 20]; bitvm_lib::stark_gc::wots_translation::CHAINS];
+            circuit.layout().chunks()
+        ];
+        for key in &mut keys {
+            reader.read_exact(key.as_flattened_mut())?;
+        }
+        bitvm_lib::stark_gc::wots_translation::check_key(&keys)
+            .map_err(|pair| anyhow::anyhow!("invalid WOTS ends {pair:?}"))?;
+        Ok(())
+    }
+
     pub(crate) fn has_tables(&self, id: uuid::Uuid) -> Result<bool> {
         let dir = self.root.join(id.to_string());
         if !dir.try_exists()? {
@@ -321,10 +362,33 @@ fn resume(mut source: impl Read + Seek, path: &Path, obj: Object) -> Result<()> 
     Ok(())
 }
 
+/// Classify non-transient manifest/artifact verification failures as permanent graph rejections.
+fn map_artifact_rejection(error: anyhow::Error) -> anyhow::Error {
+    if error.chain().any(|cause| cause.downcast_ref::<crate::error::SpecialError>().is_some()) {
+        return error;
+    }
+    if crate::error::classify_failure(&error) == crate::error::FailureClass::Transient {
+        return error;
+    }
+    crate::error::SpecialError::InvalidGraph(format!("invalid STARK GC artifact: {error:#}")).into()
+}
+
+fn distinct_source_dir(root: &Path, candidate: PathBuf) -> Option<PathBuf> {
+    if candidate.as_os_str().is_empty() {
+        return None;
+    }
+    let same = match (fs::canonicalize(root), fs::canonicalize(&candidate)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => root == candidate,
+    };
+    (!same).then_some(candidate)
+}
+
 /// All roles pin the circuit locally. Peers supply only a checked relative object namespace.
 pub struct StarkRuntime {
     pub circuit: Circuit,
     pub store: GcArtifactStore,
+    source_dir: Option<PathBuf>,
 }
 
 impl StarkRuntime {
@@ -344,8 +408,9 @@ impl StarkRuntime {
         bitvm_lib::stark_gc::publication::kickoff_budget(circuit.layout(), 1)?;
         let root = std::env::var("STARK_GC_DIR").context("missing STARK_GC_DIR")?;
         ensure!(!root.trim().is_empty(), "empty STARK_GC_DIR");
+        let root_path = PathBuf::from(&root);
         let store = GcArtifactStore::new(
-            root.into(),
+            root_path.clone(),
             Limits {
                 disk_floor: 2 << 30,
                 memory_bytes: std::env::var("STARK_GC_MEMORY_BYTES")
@@ -355,25 +420,107 @@ impl StarkRuntime {
                 safe_blocks: crate::env::get_btc_block_confirms(bitcoin::Network::Regtest).max(1),
             },
         )?;
-        Ok(Self { circuit, store })
+        let source_dir = std::env::var("STARK_GC_SOURCE_DIR")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .and_then(|v| distinct_source_dir(&root_path, PathBuf::from(v)));
+        Ok(Self { circuit, store, source_dir })
+    }
+
+    fn setup_graph(&self, params: &bitvm_lib::types::BitvmGcGraphParameters) -> Result<Graph> {
+        let network = crate::env::stark_network()?;
+        let check = || -> Result<Graph> {
+            crate::env::validate_stark_graph(params)?;
+            let slot = &params.gc_data[0];
+            let m = &slot.manifest;
+            let graph = Graph::new(
+                Some(&network),
+                params.network(),
+                params.graph_id,
+                params.operator_pubkey,
+                &[slot.verifier_pubkey],
+                self.circuit.id(),
+            )?;
+            m.check(Some(&network), &graph, self.circuit.layout())?;
+            Ok(graph)
+        };
+        check().map_err(map_artifact_rejection)
+    }
+
+    fn maybe_receive(&self, graph: &Graph, manifest: &Manifest) -> Result<()> {
+        let Some(source_root) = &self.source_dir else {
+            return Ok(());
+        };
+        if self.store.root.join(manifest.prefix()).exists() {
+            return Ok(());
+        }
+        let files = open_files(&source_root.join(manifest.prefix()))?;
+        self.store.receive(graph, self.circuit.layout(), manifest, files)
     }
 
     pub fn check(&self, params: &bitvm_lib::types::BitvmGcGraphParameters) -> Result<()> {
-        crate::env::validate_stark_graph(params)?;
-        let slot = &params.gc_data[0];
-        let m = &slot.manifest;
-        let network = crate::env::stark_network()?;
-        let graph = Graph::new(
-            Some(&network),
-            params.network(),
-            params.graph_id,
-            params.operator_pubkey,
-            &[slot.verifier_pubkey],
-            self.circuit.id(),
-        )?;
-        m.check(Some(&network), &graph, self.circuit.layout())?;
-        self.store.verify(&graph, &self.circuit, m, m.commitment, m.statement.reject_hash, None)?;
-        Ok(())
+        let graph = self.setup_graph(params)?;
+        let m = &params.gc_data[0].manifest;
+        let run = || -> Result<()> {
+            self.maybe_receive(&graph, m)?;
+            self.store.verify(
+                &graph,
+                &self.circuit,
+                m,
+                m.commitment,
+                m.statement.reject_hash,
+                None,
+            )?;
+            Ok(())
+        };
+        run().map_err(map_artifact_rejection)
+    }
+
+    pub fn tables_reclaimed(
+        &self,
+        params: &bitvm_lib::types::BitvmGcGraphParameters,
+    ) -> Result<bool> {
+        let _graph = self.setup_graph(params)?;
+        self.store.tables_reclaimed(&params.gc_data[0].manifest)
+    }
+
+    pub fn check_keys_only(&self, params: &bitvm_lib::types::BitvmGcGraphParameters) -> Result<()> {
+        let graph = self.setup_graph(params)?;
+        let m = &params.gc_data[0].manifest;
+        self.store.verify_keys_only(&graph, &self.circuit, m).map_err(map_artifact_rejection)
+    }
+
+    pub async fn check_async(
+        &'static self,
+        params: bitvm_lib::types::BitvmGcGraphParameters,
+    ) -> Result<()> {
+        tokio::task::spawn_blocking(move || self.check(&params)).await?
+    }
+
+    pub async fn check_keys_async(
+        &'static self,
+        params: bitvm_lib::types::BitvmGcGraphParameters,
+    ) -> Result<()> {
+        tokio::task::spawn_blocking(move || self.check_keys_only(&params)).await?
+    }
+
+    pub async fn verify_async(
+        &'static self,
+        manifest: Manifest,
+        stacks: Option<Vec<Vec<Vec<u8>>>>,
+    ) -> Result<Option<[u8; 16]>> {
+        tokio::task::spawn_blocking(move || {
+            self.store.verify(
+                &manifest.statement.graph,
+                &self.circuit,
+                &manifest,
+                manifest.commitment,
+                manifest.statement.reject_hash,
+                stacks.as_deref(),
+            )
+        })
+        .await?
     }
 }
 
@@ -571,5 +718,86 @@ mod tests {
                 assert!(receiver.verify(&g, &circuit, &m, m.commitment, lock, None).is_err());
             },
         )
+    }
+
+    #[test]
+    fn error_classification_reclaimed_keys_and_source_receive() {
+        if crate::env::rerun_on_regtest() {
+            return;
+        }
+        use crate::error::{FailureClass, SpecialError, classify_failure};
+
+        let dir = tempfile::tempdir().unwrap();
+        let sender = GcArtifactStore::new(dir.path().join("sender"), limits()).unwrap();
+        let receiver = GcArtifactStore::new(dir.path().join("receiver"), limits()).unwrap();
+        let public = [9; 96];
+        let tape = bitvm_lib::stark_gc::sample_tape(&public, true);
+        let circuit = Circuit::from_local_tape(&tape).unwrap();
+        let g = graph(42, circuit.id());
+        let master = [3; 32];
+        let m = sender.generate(&g, &circuit, &master).unwrap();
+
+        // Contention and quota exhaustion classify as Transient (BackendLag), not Permanent.
+        let guard = sender.reserve(&g, 0, 0).unwrap();
+        let busy = sender.reserve(&g, 0, 0).err().unwrap();
+        assert_eq!(classify_failure(&busy), FailureClass::Transient);
+        drop(guard);
+        let oom = sender.reserve(&g, 0, u64::MAX).err().unwrap();
+        assert_eq!(classify_failure(&oom), FailureClass::Transient);
+
+        // Non-transient manifest/artifact verification failures map to Permanent InvalidGraph.
+        let missing = map_artifact_rejection(
+            receiver
+                .verify(&g, &circuit, &m, m.commitment, m.statement.reject_hash, None)
+                .unwrap_err(),
+        );
+        assert!(matches!(classify_failure(&missing), FailureClass::Permanent(_)));
+        assert!(missing.downcast_ref::<SpecialError>().is_some());
+
+        // Out-of-band source directory triggers GcArtifactStore::receive() into the local store.
+        let runtime = StarkRuntime {
+            circuit,
+            store: receiver,
+            source_dir: distinct_source_dir(
+                &dir.path().join("receiver"),
+                dir.path().join("sender"),
+            ),
+        };
+        assert!(runtime.source_dir.is_some());
+        assert!(
+            distinct_source_dir(&dir.path().join("sender"), dir.path().join("sender")).is_none()
+        );
+        runtime.maybe_receive(&g, &m).unwrap();
+        runtime
+            .store
+            .verify(&g, &runtime.circuit, &m, m.commitment, m.statement.reject_hash, None)
+            .unwrap();
+        assert!(!runtime.store.tables_reclaimed(&m).unwrap());
+
+        // After table reclamation, verify_keys_only validates retained manifest.json + wots.bin.
+        let retention = Retention {
+            terminal: Some((Settlement::Take1, 100)),
+            tip: 120,
+            challenge_until: 105,
+            settled: true,
+            recovery_pending: false,
+        };
+        assert!(runtime.store.reclaim(&m, retention).unwrap());
+        assert!(runtime.store.tables_reclaimed(&m).unwrap());
+        assert!(
+            runtime
+                .store
+                .verify(&g, &runtime.circuit, &m, m.commitment, m.statement.reject_hash, None)
+                .is_err()
+        );
+        runtime.store.verify_keys_only(&g, &runtime.circuit, &m).unwrap();
+
+        // Corrupting retained wots.bin is rejected as Permanent InvalidGraph.
+        fs::write(runtime.store.root.join(m.prefix()).join(OBJECTS[0]), b"corrupt").unwrap();
+        let corrupt = map_artifact_rejection(
+            runtime.store.verify_keys_only(&g, &runtime.circuit, &m).unwrap_err(),
+        );
+        assert!(matches!(classify_failure(&corrupt), FailureClass::Permanent(_)));
+        assert!(corrupt.downcast_ref::<SpecialError>().is_some());
     }
 }

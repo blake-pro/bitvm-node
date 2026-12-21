@@ -1033,9 +1033,9 @@ async fn verifier_validate_graph(deps: &JobDeps, graph_id: Uuid, params: &[u8]) 
         &graph.parameters.instance_parameters,
     )
     .await?;
+    StarkRuntime::get()?.check_async(graph.parameters.clone()).await?;
     let full_graph = BitvmGcGraph::from_simplified(&graph)
         .map_err(|error| SpecialError::InvalidGraph(format!("invalid graph structure: {error}")))?;
-    StarkRuntime::get()?.check(&graph.parameters)?;
     verify_graph_operator_pre_signatures(&full_graph).map_err(|error| {
         SpecialError::InvalidGraph(format!("invalid operator pre-signatures: {error}"))
     })?;

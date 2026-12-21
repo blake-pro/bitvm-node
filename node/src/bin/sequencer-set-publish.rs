@@ -15,6 +15,7 @@ use bitcoin::{
 use bitvm_noded::env::{
     ENV_GOAT_SEQUENCER_SET_MULTI_SIG_VERIFIER_ADDRESS,
     ENV_GOAT_SEQUENCER_SET_PUBLISHER_CONTRACT_ADDRESS, get_goat_address_from_env, get_network,
+    validate_stark_network,
 };
 use bitvm_noded::utils::wait_tx_confirmation;
 use bitvm_noded::utils::{broadcast_tx, get_fee_rate};
@@ -374,6 +375,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     dotenv().ok();
     let _ = tracing_subscriber::fmt().with_env_filter(EnvFilter::from_default_env()).try_init();
     let args = Args::parse();
+    validate_stark_network(bitcoin::Network::Regtest)?;
     if let Commands::DeriveProgramHistoryRoot {
         init_genesis,
         header_chain_input_proof,

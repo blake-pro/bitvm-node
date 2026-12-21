@@ -9,7 +9,7 @@
 //! Env:
 //! - BITVM_SECRET: node BTC private key (hex or seed:...)
 //! - GOAT_PRIVATE_KEY: node GoatNetwork private key
-//! - BITCOIN_NETWORK: bitcoin | testnet | testnet4 | signet | regtest
+//! - BITCOIN_NETWORK: regtest (required by M=1 prototype)
 //! - GOAT_CHAIN_URL: GoatNetwork RPC URL
 //! - GOAT_GATEWAY_CONTRACT_ADDRESS: Gateway contract address
 //!
@@ -43,7 +43,7 @@ use tracing_subscriber::EnvFilter;
 
 use bitvm_noded::env::{
     ENV_BITCOIN_NETWORK, ENV_BITVM_SECRET, ENV_GOAT_ADDRESS, get_goat_network,
-    get_node_goat_address, goat_config_from_env, parse_bitcoin_network,
+    get_node_goat_address, goat_config_from_env, parse_bitcoin_network, validate_stark_network,
 };
 use bitvm_noded::utils::{
     broadcast_tx, get_fee_rate, get_proper_utxo_set, node_p2wsh_address, node_sign,
@@ -60,8 +60,8 @@ struct Args {
     #[command(subcommand)]
     command: Commands,
 
-    /// Bitcoin network
-    #[arg(long, env = ENV_BITCOIN_NETWORK, default_value = "testnet4")]
+    /// Bitcoin network (regtest only for M=1 prototype)
+    #[arg(long, env = ENV_BITCOIN_NETWORK, default_value = "regtest")]
     network: String,
 
     /// Esplora base URL (for Bitcoin RPC via Esplora)
@@ -155,6 +155,7 @@ async fn main() -> Result<()> {
     {
         bail!("--network {} disagrees with {ENV_BITCOIN_NETWORK}={configured}", args.network);
     }
+    validate_stark_network(network)?;
     let btc_client = BTCClient::new(network, Some(&args.esplora_url));
 
     let goat_client = {
