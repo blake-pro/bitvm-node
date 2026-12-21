@@ -98,32 +98,6 @@ impl PreSignedTransaction for PrekickoffTransaction {
     }
 }
 impl PrekickoffTransaction {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new_for_validation(
-        prev_prekickoff_connector: &PrekickoffConnector,
-        force_skip_connector: &ForceSkipConnector,
-        kickoff_connector: &KickoffConnector,
-        prekickoff_connector: &PrekickoffConnector,
-        input_0: Input,
-        replenish_fee_inputs: Vec<Input>,
-        replenish_fee_prev_outs: Vec<TxOut>,
-        fee_amount: u64,
-        watchtower_num: usize,
-        verifier_num: usize,
-    ) -> Result<Self, Error> {
-        Self::with_pegout_budget(
-            prev_prekickoff_connector,
-            force_skip_connector,
-            kickoff_connector,
-            prekickoff_connector,
-            input_0,
-            replenish_fee_inputs,
-            replenish_fee_prev_outs,
-            fee_amount,
-            max_pegout_cost(watchtower_num, verifier_num),
-        )
-    }
-
     /// Construct the fixed template with amounts derived before graph signing.
     #[allow(clippy::too_many_arguments)]
     pub fn with_pegout_budget(

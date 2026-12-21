@@ -3,7 +3,7 @@ use crate::committee::{
     committee_presign_sighash_digest, generate_nonce, generate_nonce_from_seed,
     pegin_confirm_sighash,
 };
-use crate::operator::{generate_assert_wots_key, generate_commit_pubin_wots_key};
+use crate::operator::generate_commit_pubin_wots_key;
 use crate::types::{BitvmGcGraph, BitvmGcInstanceParameters};
 use anyhow::{Context, bail};
 use bitcoin::{
@@ -16,10 +16,7 @@ use chacha20poly1305::{
     ChaCha20Poly1305, KeyInit, Nonce,
     aead::{Aead, Payload},
 };
-use goat::assert_scripts::{
-    OperatorAssertPublicKey, OperatorAssertSecretKey, OperatorCommitPubinPublicKey,
-    OperatorCommitPubinSecretKey,
-};
+use goat::assert_scripts::{OperatorCommitPubinPublicKey, OperatorCommitPubinSecretKey};
 use hex::{decode as hex_decode, encode as hex_encode};
 use hkdf::Hkdf;
 use musig2::{PubNonce, SecNonce};
@@ -77,9 +74,6 @@ fn write_file_durably(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
     result
 }
 
-pub type OperatorAssertWotsSecretKey = OperatorAssertSecretKey;
-pub type OperatorAssertWotsPublicKey = OperatorAssertPublicKey;
-pub type OperatorAssertWotsKeypair = (OperatorAssertWotsSecretKey, OperatorAssertWotsPublicKey);
 pub type OperatorCommitPubinWotsSecretKey = OperatorCommitPubinSecretKey;
 pub type OperatorCommitPubinWotsPublicKey = OperatorCommitPubinPublicKey;
 pub type OperatorCommitPubinWotsKeypair =
@@ -242,7 +236,7 @@ struct CommitteeGraphNonceContext {
     graph_parameters_hash: [u8; 32],
     presign_sighash_digest: [u8; 32],
     watchtower_num: usize,
-    verifier_num: usize,
+    publication_inputs: usize,
 }
 
 struct CommitteeInstanceNonceContext {
@@ -401,7 +395,7 @@ impl CommitteeMasterKey {
             graph_parameters_hash: graph.parameters.parameters_hash()?,
             presign_sighash_digest: committee_presign_sighash_digest(graph)?,
             watchtower_num: graph.parameters.watchtower_pubkeys.len(),
-            verifier_num: graph.parameters.gc_data.len(),
+            publication_inputs: graph.publication.committee_inputs().count(),
         };
         Ok(self.nonces_for_graph_context_with_keypair(context, signer_keypair))
     }
@@ -432,7 +426,7 @@ impl CommitteeMasterKey {
             context.graph_id.as_u128() as usize,
             signer_keypair,
             context.watchtower_num,
-            context.verifier_num,
+            context.publication_inputs,
         )
     }
 
@@ -481,11 +475,6 @@ impl OperatorMasterKey {
             .derive_priv(SECP256K1, &path)
             .expect("valid derivation path should derive child key");
         Keypair::from_secret_key(SECP256K1, &child.private_key)
-    }
-    pub fn assert_wots_keypair_for_graph(&self, graph_id: Uuid) -> OperatorAssertWotsKeypair {
-        let domain = [b"operator_bitvm_wots_key".to_vec(), graph_id.as_bytes().to_vec()].concat();
-        let key_seed = derive_secret(&self.0, &domain);
-        generate_assert_wots_key(&key_seed)
     }
     pub fn commit_pubin_wots_keypair_for_graph(
         &self,
@@ -692,23 +681,6 @@ mod tests {
 
         assert_eq!(pub_a1, pub_a2, "same nonce should derive same keypair");
         assert_ne!(pub_a1, pub_b, "different nonce should derive different keypairs");
-    }
-
-    #[test]
-    fn operator_assert_wots_keypair_for_graph_is_deterministic_and_graph_scoped() {
-        let master = OperatorMasterKey::new(test_master_keypair("seed:test-operator-master"));
-        let graph_a = Uuid::new_v4();
-        let graph_b = Uuid::new_v4();
-
-        let keypair_a1 = master.assert_wots_keypair_for_graph(graph_a);
-        let keypair_a2 = master.assert_wots_keypair_for_graph(graph_a);
-        let keypair_b = master.assert_wots_keypair_for_graph(graph_b);
-
-        assert_eq!(keypair_a1.1, keypair_a2.1, "same graph should derive same WOTS pubkey");
-        assert_ne!(
-            keypair_a1.1, keypair_b.1,
-            "different graphs should derive different WOTS pubkeys"
-        );
     }
 
     #[test]

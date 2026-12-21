@@ -1,4 +1,3 @@
-pub mod assert;
 pub mod base;
 pub mod challenge;
 pub mod kickoff;

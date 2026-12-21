@@ -2,7 +2,7 @@
 //! challenges.
 
 use crate::env::*;
-use crate::error::SpecialError;
+
 use anyhow::{Result, anyhow, bail};
 use bitcoin::hashes::Hash;
 use bitcoin::key::Keypair;
@@ -15,7 +15,7 @@ use bitvm_lib::types::{
     PrekickoffParameters,
 };
 use bitvm_lib::verifier::*;
-use bitvm_lib::watchtower::*;
+
 use client::{btc_chain::BTCClient, goat_chain::GOATClient};
 use goat::connectors::{
     base::TaprootConnector,
@@ -34,8 +34,7 @@ use super::btc::{
     get_fee_rate, get_proper_utxo_set, node_p2wsh_address, node_sign, tx_visible,
 };
 use super::graph_validate::{
-    challenge_amount, min_prekickoff_input_amount, min_required_verifier, prekickoff_fee_amount,
-    prekickoff_replenishment_amount, validate_watchtower_registry_selection,
+    challenge_amount, prekickoff_fee_amount, validate_watchtower_registry_selection,
 };
 
 pub async fn verifier_force_skip_kickoff(client: &BTCClient, graph: &BitvmGcGraph) -> Result<Txid> {
@@ -103,7 +102,10 @@ pub async fn build_genesis_prekickoff_tx(
     goat_client: &GOATClient,
 ) -> Result<PrekickoffTransaction> {
     let watchtower_num = goat_client.committee_mana_get_watchtowers().await?.len();
-    let verifier_num = min_required_verifier();
+    let budget = bitvm_lib::stark_gc::publication::kickoff_budget(
+        crate::gc_artifact_store::StarkRuntime::get()?.circuit.layout(),
+        watchtower_num,
+    )?;
     let network = get_network();
     let operator_master_key = OperatorMasterKey::new(get_bitvm_key()?);
     let node_keypair = operator_master_key.master_keypair();
@@ -114,7 +116,7 @@ pub async fn build_genesis_prekickoff_tx(
     let next_force_skip_connector = ForceSkipConnector::new(network, &operator_taproot_public_key);
     let next_kickoff_connector = KickoffConnector::new(network, &operator_taproot_public_key);
     let next_prekickoff_connector = PrekickoffConnector::new(network, &operator_taproot_public_key);
-    let init_amount = prekickoff_replenishment_amount();
+    let init_amount = prekickoff_reserve(budget);
     let cur_prekickoff_connector_input = genesis_funding_input(
         btc_client,
         node_keypair,
@@ -123,7 +125,7 @@ pub async fn build_genesis_prekickoff_tx(
     )
     .await?;
     let fee_amount = prekickoff_fee_amount(0);
-    PrekickoffTransaction::new_for_validation(
+    PrekickoffTransaction::with_pegout_budget(
         &cur_prekickoff_connector,
         &next_force_skip_connector,
         &next_kickoff_connector,
@@ -132,8 +134,7 @@ pub async fn build_genesis_prekickoff_tx(
         vec![],
         vec![],
         fee_amount.to_sat(),
-        watchtower_num,
-        verifier_num,
+        budget,
     )
     .map_err(|e| anyhow::anyhow!("failed to create pre-kickoff txn: {e}"))
 }
@@ -158,6 +159,12 @@ async fn genesis_funding_input(
     Ok(Input { outpoint, amount })
 }
 
+// Reserve two consecutive slots, including the ForceSkip output and change floor.
+fn prekickoff_reserve(budget: u64) -> Amount {
+    use goat::transactions::base::{DUST_AMOUNT, P2A_AMOUNT};
+    (Amount::from_sat(budget + 2 * DUST_AMOUNT + P2A_AMOUNT) + prekickoff_fee_amount(1)) * 2
+}
+
 pub async fn build_prekickoff_params(
     btc_client: &BTCClient,
     graph_nonce: u64,
@@ -167,8 +174,10 @@ pub async fn build_prekickoff_params(
         .prekickoff_connector_input()
         .map_err(|e| anyhow!("failed to get pre-kickoff connector input: {e}"))?
         .amount;
+    let slot = cur_prekickoff_txn.kickoff_connector_input().map_err(|e| anyhow!("{e}"))?.amount;
+    let reserve = prekickoff_reserve(slot.to_sat());
     let (replenish_fee_inputs, replenish_fee_prev_outs, fee_amount) = if prekickoff_remaining_amount
-        >= min_prekickoff_input_amount()
+        >= reserve / 2
     {
         // no need to replenish funds
         (vec![], vec![], prekickoff_fee_amount(0))
@@ -178,7 +187,7 @@ pub async fn build_prekickoff_params(
         let master_keypair = operator_master_key.master_keypair();
         let nonce_keypair = operator_master_key.keypair_for_nonce(graph_nonce);
         let nonce_address = node_p2wsh_address(network, &nonce_keypair.public_key().into());
-        let replenishment_amount = prekickoff_replenishment_amount();
+        let replenishment_amount = reserve;
         let mut replenish_fee_inputs: Vec<Input> = btc_client
             .get_address_utxo(nonce_address.clone())
             .await?
@@ -230,8 +239,6 @@ pub async fn build_graph_params(
     let operator_pubkey = operator_master_keypair.public_key().into();
     let operator_receive_address =
         node_p2wsh_address(instance_parameters.network, &operator_pubkey);
-    let (_, operator_assert_wots_pubkey) =
-        operator_master_key.assert_wots_keypair_for_graph(graph_id);
     let (_, operator_commit_pubin_wots_pubkey) =
         operator_master_key.commit_pubin_wots_keypair_for_graph(graph_id);
     let watchtower_pubkeys = goat_client.committee_mana_get_watchtowers().await?;
@@ -252,12 +259,12 @@ pub async fn build_graph_params(
         graph_nonce,
         challenge_amount: challenge_amount(),
         operator_pubkey,
-        operator_assert_wots_pubkey,
+        genesis: get_genesis_sequencer_commit_id(),
+        gateway: get_goat_gateway_contract_from_env().into_array(),
         operator_commit_pubin_wots_pubkey,
         operator_receive_address,
         watchtower_pubkeys,
         watchtower_ack_hashlocks,
-        pubin_disprove_constant: [0u8; 32],
         gc_data: bitvm_gc_circuit_datas,
     })
 }
@@ -430,55 +437,55 @@ pub async fn send_watchtower_challenge_tx(
     btc_client: &BTCClient,
     graph: &BitvmGcGraph,
     watchtower_index: usize,
-    commitment_data: Vec<u8>,
+    data: super::proof_client::WatchtowerEnvelope,
 ) -> Result<Txid> {
-    let watchtower_keypair = WatchtowerMasterKey::new(get_bitvm_key()?).master_keypair();
-    let fee_rate = get_fee_rate(btc_client).await?;
-    let watchtower_challenge_tx_base_vbytes =
-        estimate_watchtower_challenge_vbytes(commitment_data.len());
-    let node_address = node_p2wsh_address(get_network(), &watchtower_keypair.public_key().into());
-    match get_proper_utxo_set(
-        btc_client,
-        watchtower_challenge_tx_base_vbytes as u64,
-        node_address.clone(),
-        Amount::ZERO,
-        fee_rate,
-    )
-    .await?
-    {
-        Some((inputs, fee_amount, _)) => {
-            let mut watchtower_challenge_tx = build_watchtower_challenge_tx(
-                graph,
-                &watchtower_keypair,
-                watchtower_index,
-                &commitment_data,
-                inputs.clone(),
-                &node_address,
-                fee_amount,
-            )
-            .unwrap();
-            for (i, input) in inputs.iter().enumerate() {
-                node_sign(
-                    &mut watchtower_challenge_tx,
-                    i + 1,
-                    input.amount,
-                    EcdsaSighashType::All,
-                    &watchtower_keypair,
-                )?;
-            }
-            broadcast_tx(btc_client, &watchtower_challenge_tx).await?;
-            Ok(watchtower_challenge_tx.compute_txid())
-        }
-        None => {
-            let current_balance = btc_client
-                .get_address_utxo(node_address)
-                .await?
-                .iter()
-                .map(|u| u.value)
-                .sum::<Amount>();
-            bail!(SpecialError::InsufficientBalance(format!(
-                "Not enough balance to complete the transaction, current_balance: {current_balance}"
-            )));
-        }
+    use bitvm_lib::stark_gc::watchtower::{EnvelopeCommit, Payment};
+    let key = WatchtowerMasterKey::new(get_bitvm_key()?).master_keypair();
+    let address = node_p2wsh_address(get_network(), &key.public_key().into());
+    let rate = get_fee_rate(btc_client).await?.max(1.0);
+    // Reserve enough change on Commit to fund Reveal, including the envelope script.
+    let reveal_vb = (data.proof.len() as u64).div_ceil(4) + 1600;
+    let reveal_fee = Amount::from_sat((reveal_vb as f64 * rate).ceil() as u64);
+    let dust = Amount::from_sat(goat::transactions::base::DUST_AMOUNT);
+    let (inputs, fee, _) =
+        get_proper_utxo_set(btc_client, 100, address.clone(), reveal_fee + dust + dust, rate)
+            .await?
+            .ok_or_else(|| anyhow!("insufficient envelope balance"))?;
+    let prev = inputs
+        .iter()
+        .map(|i| (i.outpoint, TxOut { value: i.amount, script_pubkey: address.script_pubkey() }))
+        .collect::<Vec<_>>();
+    let envelope = EnvelopeCommit::new(
+        *graph.parameters.graph_id.as_bytes(),
+        key.x_only_public_key().0,
+        &data.public,
+        &data.vk,
+        &data.version,
+        &data.proof,
+        Payment { payer_inputs: &prev, change: &address, fee },
+    )?;
+    let mut commit = envelope.unsigned().clone();
+    for (i, input) in inputs.iter().enumerate() {
+        node_sign(&mut commit, i, input.amount, EcdsaSighashType::All, &key)?;
     }
+    let change = commit.output.get(1).ok_or_else(|| anyhow!("missing envelope change"))?.clone();
+    let mut reveal = envelope.reveal(
+        &key,
+        &graph.watchtower_challenge_connector(watchtower_index)?,
+        graph.watchtower_challenge_init.tx(),
+        watchtower_index.try_into()?,
+        Payment {
+            payer_inputs: &[(OutPoint::new(commit.compute_txid(), 1), change.clone())],
+            change: &address,
+            fee: reveal_fee,
+        },
+    )?;
+    node_sign(&mut reveal, 2, change.value, EcdsaSighashType::All, &key)?;
+    anyhow::ensure!(
+        reveal.weight().to_wu() <= 400_000 && reveal.vsize() <= reveal_vb as usize,
+        "oversized Watchtower envelope"
+    );
+    let txid = reveal.compute_txid();
+    broadcast_package(btc_client, &[commit, reveal], true).await?;
+    Ok(txid)
 }

@@ -39,7 +39,6 @@ pub const ENV_GOAT_SEQUENCER_SET_MULTI_SIG_VERIFIER_ADDRESS: &str =
     "ENV_GOAT_SEQUENCER_SET_MULTI_SIG_VERIFIER_ADDRESS";
 pub const ENV_ENABLE_RELAYER: &str = "ENABLE_RELAYER";
 pub const ENV_ENABLE_UPDATE_SPV_CONTRACT: &str = "ENABLE_UPDATE_SPV_CONTRACT";
-pub const ENV_ENABLE_BABE_SETUP_STATE_CLEANUP: &str = "ENABLE_BABE_SETUP_STATE_CLEANUP";
 pub const ENV_BTC_BLOCK_CONFIRMS: &str = "BTC_BLOCK_CONFIRMS";
 pub const ENV_GOAT_PRIVATE_KEY: &str = "GOAT_PRIVATE_KEY";
 
@@ -65,9 +64,6 @@ pub const ENV_PROOF_SEVER_URL: &str = "PROOF_SEVER_URL";
 pub const ENV_ACTOR: &str = "ACTOR";
 pub const ENV_COMMITTEE_NUM: &str = "COMMITTEE_NUM";
 pub const ENV_MIN_REQUIRED_VERIFIER: &str = "MIN_REQUIRED_VERIFIER";
-pub const ENV_VERIFIER_CANDIDATE_BACKUP_COUNT: &str = "VERIFIER_CANDIDATE_BACKUP_COUNT";
-pub const ENV_VERIFIER_CANDIDATE_COLLECTION_WINDOW_SECS: &str =
-    "VERIFIER_CANDIDATE_COLLECTION_WINDOW_SECS";
 pub const ENV_EXTERNAL_SOCKET_ADDR: &str = "EXTERNAL_SOCKET_ADDR";
 /// Directory of the committee instance key envelopes. Defaults to
 /// `<database directory>/cache/committee-instance-keys`.
@@ -78,8 +74,6 @@ pub const MAX_CUSTOM_INPUTS: usize = 100;
 
 pub const DEFAULT_CONFIRMATION_TARGET: u16 = 1;
 pub const DEFAULT_MIN_REQUIRED_VERIFIER: usize = 1;
-pub const DEFAULT_VERIFIER_CANDIDATE_BACKUP_COUNT: usize = 2;
-pub const DEFAULT_VERIFIER_CANDIDATE_COLLECTION_WINDOW_SECS: i64 = 15;
 
 pub const ENV_BITCOIN_NETWORK: &str = "BITCOIN_NETWORK";
 pub const ENV_GOAT_NETWORK: &str = "GOAT_NETWORK";
@@ -90,26 +84,6 @@ pub const ENV_OPERATOR_VK_HASH: &str = "OPERATOR_VK_HASH";
 pub const ENV_OPERATOR_ZKM_VERSION: &str = "OPERATOR_ZKM_VERSION";
 pub const DEFAULT_WATCHTOWER_PROOF_WAIT_SECS: usize = 60;
 pub const DEFAULT_OPERATOR_PROOF_WAIT_SECS: usize = 60;
-// Only read by the real `get_babe_gc_asset_paths`; unused under `mock-gc`.
-#[cfg(not(feature = "mock-gc"))]
-pub const ENV_FGC_GATES_PATH: &str = "FGC_GATES_PATH";
-#[cfg(not(feature = "mock-gc"))]
-pub const ENV_FGC_OUT_INDICES_PATH: &str = "FGC_OUT_INDICES_PATH";
-#[cfg(not(feature = "mock-gc"))]
-pub const ENV_SGC_GATES_PATH: &str = "SGC_GATES_PATH";
-#[cfg(not(feature = "mock-gc"))]
-pub const ENV_SGC_OUT_INDICES_PATH: &str = "SGC_OUT_INDICES_PATH";
-#[cfg(not(feature = "mock-gc"))]
-pub const ENV_FGC_COMPACT_GATES_PATH: &str = "FGC_COMPACT_GATES_PATH";
-#[cfg(not(feature = "mock-gc"))]
-pub const ENV_FGC_COMPACT_OUT_INDICES_PATH: &str = "FGC_COMPACT_OUT_INDICES_PATH";
-#[cfg(not(feature = "mock-gc"))]
-pub const ENV_SGC_COMPACT_GATES_PATH: &str = "SGC_COMPACT_GATES_PATH";
-#[cfg(not(feature = "mock-gc"))]
-pub const ENV_SGC_COMPACT_OUT_INDICES_PATH: &str = "SGC_COMPACT_OUT_INDICES_PATH";
-pub const ENV_BABE_SETUP_STATE_DIR: &str = "BABE_SETUP_STATE_DIR";
-pub const ENV_SOLDERING_PROOF_PAYLOAD_STORE_PATH: &str = "SOLDERING_PROOF_PAYLOAD_STORE_PATH";
-
 pub const ENV_GENESIS_SEQUENCER_COMMIT_TXID: &str = "GENESIS_SEQUENCER_COMMIT_TXID";
 pub const ENV_SEQUENCER_SET_MONITOR_START_COSMOS_BLOCK: &str =
     "SEQUENCER_SET_MONITOR_START_COSMOS_BLOCK";
@@ -400,13 +374,6 @@ pub fn is_enable_update_spv_contract() -> bool {
     }
 }
 
-pub fn is_enable_babe_setup_state_cleanup() -> bool {
-    match std::env::var(ENV_ENABLE_BABE_SETUP_STATE_CLEANUP) {
-        Ok(value) => value.eq_ignore_ascii_case("true"),
-        Err(_) => false,
-    }
-}
-
 pub fn get_btc_block_confirms(network: Network) -> u32 {
     std::env::var(ENV_BTC_BLOCK_CONFIRMS)
         .ok()
@@ -545,10 +512,14 @@ pub enum GraphBtcTxName {
     Challenge,
     #[strum(serialize = "watchtower-challenge-init.hex")]
     WatchtowerChallengeInit,
-    #[strum(serialize = "operator-assert.hex")]
-    OperatorAssert,
-    #[strum(serialize = "verifier-assert.hex")]
-    VerifierAssert,
+    #[strum(serialize = "assert-funding.hex")]
+    AssertFunding,
+    #[strum(serialize = "assert-reveal.hex")]
+    AssertReveal,
+    #[strum(serialize = "assert-complete.hex")]
+    AssertComplete,
+    #[strum(serialize = "assert-timeout.hex")]
+    AssertTimeout,
     #[strum(serialize = "disprove.hex")]
     Disprove,
     #[strum(serialize = "take2.hex")]
@@ -797,49 +768,6 @@ pub fn get_min_required_verifier() -> anyhow::Result<usize> {
     }
 }
 
-pub fn get_verifier_candidate_backup_count() -> usize {
-    std::env::var(ENV_VERIFIER_CANDIDATE_BACKUP_COUNT)
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .unwrap_or(DEFAULT_VERIFIER_CANDIDATE_BACKUP_COUNT)
-}
-
-pub fn get_verifier_candidate_collection_window_secs() -> i64 {
-    std::env::var(ENV_VERIFIER_CANDIDATE_COLLECTION_WINDOW_SECS)
-        .ok()
-        .and_then(|value| value.parse::<i64>().ok())
-        .map(|value| value.clamp(1, 300))
-        .unwrap_or(DEFAULT_VERIFIER_CANDIDATE_COLLECTION_WINDOW_SECS)
-}
-
-pub fn get_soldering_proof_payload_store_path() -> anyhow::Result<String> {
-    let value = std::env::var(ENV_SOLDERING_PROOF_PAYLOAD_STORE_PATH)
-        .map_err(|_| anyhow::anyhow!("{ENV_SOLDERING_PROOF_PAYLOAD_STORE_PATH} needs to be set"))?;
-    let value = value.trim();
-    if value.is_empty() {
-        anyhow::bail!("{ENV_SOLDERING_PROOF_PAYLOAD_STORE_PATH} cannot be empty");
-    }
-    Ok(value.to_string())
-}
-
-pub const fn actor_needs_soldering_builder(actor: &Actor) -> bool {
-    matches!(actor, Actor::Verifier | Actor::Operator)
-}
-
-pub const fn actor_runs_babe_setup_state_cleanup(actor: &Actor) -> bool {
-    actor_needs_soldering_builder(actor)
-}
-
-pub fn validate_soldering_proof_payload_store_config(actor: &Actor) -> anyhow::Result<()> {
-    if actor_needs_soldering_builder(actor) {
-        get_soldering_proof_payload_store_path()
-            .map(|_| ())
-            .map_err(|err| anyhow::anyhow!("{err}; required for actor {actor}"))
-    } else {
-        Ok(())
-    }
-}
-
 pub fn get_operator_vk_hash() -> anyhow::Result<[u8; 32]> {
     let value = std::env::var(ENV_OPERATOR_VK_HASH)
         .map_err(|_| anyhow::anyhow!("{ENV_OPERATOR_VK_HASH} needs to be set"))?;
@@ -849,55 +777,6 @@ pub fn get_operator_vk_hash() -> anyhow::Result<[u8; 32]> {
 pub fn get_operator_zkm_version() -> anyhow::Result<String> {
     std::env::var(ENV_OPERATOR_ZKM_VERSION)
         .map_err(|_| anyhow::anyhow!("{ENV_OPERATOR_ZKM_VERSION} needs to be set"))
-}
-
-pub struct BabeGcAssetPaths {
-    pub fgc_gates: PathBuf,
-    pub fgc_out_indices: PathBuf,
-    pub sgc_gates: PathBuf,
-    pub sgc_out_indices: PathBuf,
-    pub fgc_compact_gates: PathBuf,
-    pub fgc_compact_out_indices: PathBuf,
-    pub sgc_compact_gates: PathBuf,
-    pub sgc_compact_out_indices: PathBuf,
-}
-
-/// Under `mock-gc` the 3.3 GB GC gate files are never loaded, so this returns empty paths and
-/// requires no env vars. The two callers (`handle.rs` InitGraph / CutCircuits) discard the value.
-#[cfg(feature = "mock-gc")]
-pub fn get_babe_gc_asset_paths() -> anyhow::Result<BabeGcAssetPaths> {
-    Ok(BabeGcAssetPaths {
-        fgc_gates: PathBuf::new(),
-        fgc_out_indices: PathBuf::new(),
-        sgc_gates: PathBuf::new(),
-        sgc_out_indices: PathBuf::new(),
-        fgc_compact_gates: PathBuf::new(),
-        fgc_compact_out_indices: PathBuf::new(),
-        sgc_compact_gates: PathBuf::new(),
-        sgc_compact_out_indices: PathBuf::new(),
-    })
-}
-
-#[cfg(not(feature = "mock-gc"))]
-pub fn get_babe_gc_asset_paths() -> anyhow::Result<BabeGcAssetPaths> {
-    fn read_path(name: &str) -> anyhow::Result<PathBuf> {
-        let path =
-            PathBuf::from(std::env::var(name).map_err(|_| anyhow::anyhow!("{name} is missing"))?);
-        if !path.is_file() {
-            anyhow::bail!("{name} does not point to a readable file: {}", path.display());
-        }
-        Ok(path)
-    }
-    Ok(BabeGcAssetPaths {
-        fgc_gates: read_path(ENV_FGC_GATES_PATH)?,
-        fgc_out_indices: read_path(ENV_FGC_OUT_INDICES_PATH)?,
-        sgc_gates: read_path(ENV_SGC_GATES_PATH)?,
-        sgc_out_indices: read_path(ENV_SGC_OUT_INDICES_PATH)?,
-        fgc_compact_gates: read_path(ENV_FGC_COMPACT_GATES_PATH)?,
-        fgc_compact_out_indices: read_path(ENV_FGC_COMPACT_OUT_INDICES_PATH)?,
-        sgc_compact_gates: read_path(ENV_SGC_COMPACT_GATES_PATH)?,
-        sgc_compact_out_indices: read_path(ENV_SGC_COMPACT_OUT_INDICES_PATH)?,
-    })
 }
 
 pub fn get_instance_maintenance_batch_size() -> u32 {
@@ -1091,12 +970,18 @@ pub fn get_genesis_sequencer_commit_id() -> [u8; 32] {
 pub(crate) fn rerun_on_regtest() -> bool {
     if std::env::var(ENV_BITCOIN_NETWORK).as_deref() == Ok("regtest")
         && get_min_required_verifier().ok() == Some(1)
+        && std::env::var_os("STARK_FIXTURE").is_some()
     {
         return false;
     }
     let thread = std::thread::current();
     let test = thread.name().expect("named Rust test");
+    let tmp = tempfile::tempdir().unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .env("STARK_FIXTURE", "1")
+        .env("STARK_GC_DIR", tmp.path())
+        .env(ENV_GENESIS_SEQUENCER_COMMIT_TXID, "00".repeat(32))
+        .env(ENV_GOAT_GATEWAY_CONTRACT_ADDRESS, format!("0x{}", "01".repeat(20)))
         .env(ENV_BITCOIN_NETWORK, "regtest")
         .env(ENV_MIN_REQUIRED_VERIFIER, "1")
         .args(["--exact", test])
@@ -1114,32 +999,6 @@ pub(crate) fn rerun_on_regtest() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-    #[test]
-    fn soldering_proof_payload_store_config_required_for_soldering_actors() {
-        let _guard = ENV_LOCK.lock().unwrap();
-        unsafe { std::env::remove_var(ENV_SOLDERING_PROOF_PAYLOAD_STORE_PATH) };
-
-        assert!(validate_soldering_proof_payload_store_config(&Actor::Verifier).is_err());
-        assert!(validate_soldering_proof_payload_store_config(&Actor::Operator).is_err());
-        assert!(validate_soldering_proof_payload_store_config(&Actor::All).is_ok());
-        assert!(validate_soldering_proof_payload_store_config(&Actor::Committee).is_ok());
-        assert!(validate_soldering_proof_payload_store_config(&Actor::Watchtower).is_ok());
-        assert!(validate_soldering_proof_payload_store_config(&Actor::Publisher).is_ok());
-
-        unsafe { std::env::set_var(ENV_SOLDERING_PROOF_PAYLOAD_STORE_PATH, "/tmp/store") };
-        assert!(validate_soldering_proof_payload_store_config(&Actor::Verifier).is_ok());
-        assert!(validate_soldering_proof_payload_store_config(&Actor::Operator).is_ok());
-
-        unsafe { std::env::set_var(ENV_SOLDERING_PROOF_PAYLOAD_STORE_PATH, " ") };
-        assert!(validate_soldering_proof_payload_store_config(&Actor::Verifier).is_err());
-
-        unsafe { std::env::remove_var(ENV_SOLDERING_PROOF_PAYLOAD_STORE_PATH) };
-    }
-
     #[test]
     fn key_directory_follows_the_database_or_the_environment() {
         let cwd = std::env::current_dir().unwrap();

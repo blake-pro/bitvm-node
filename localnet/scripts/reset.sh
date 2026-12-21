@@ -2,7 +2,7 @@
 # DESTRUCTIVE full (re)build of the localnet under $LOCALNET_DATA. Stops everything, WIPES all
 # infra data (bitcoin/electrs/anvil/postgres/ipfs) and every node DB/state, recreates the infra
 # from scratch, generates the keys if missing, mines 101 blocks, deploys the contracts and the
-# subgraph, funds every role, and starts the miner, proof builder and nodes.
+# subgraph, funds every role, and starts the miner and nodes.
 #
 # This DELETES on-chain state. Requires explicit confirmation:  scripts/reset.sh --yes
 # Binaries: builds them (localnet/build.sh) when none are in the cargo target yet; set
@@ -15,12 +15,13 @@ T_START=$(date +%s)
 step() { echo "==== $* ($(( $(date +%s) - T_START ))s) ===="; }
 
 [[ "${1:-}" == "--yes" ]] || { echo "Refusing without --yes. This WIPES all localnet data under $LOCALNET_DATA." >&2; exit 2; }
+"$ROOT/scripts/proof-builder.sh" check
 echo "code $LOCALNET_ROOT"; echo "data $LOCALNET_DATA (project $COMPOSE_PROJECT, ports $PORT_BASE+, GOAT $GOAT_BACKEND, chain id $ANVIL_CHAIN_ID)"
 mkdir -p "$LOCALNET_DATA" "$STATE_DIR" "$LOGS_DIR" "$RUN_DIR" "$TMP_DIR" "$BIN_DIR"
 
 step "0. binaries"
 TARGET="${CARGO_TARGET_DIR:-$REPO_ROOT/target}/release"
-if [[ ! -x "$TARGET/bitvm-noded" || ! -x "$TARGET/mock-proof-builder" ]]; then
+if [[ ! -x "$TARGET/bitvm-noded" ]]; then
   [[ "${LOCALNET_SKIP_BUILD:-0}" == 1 ]] && { echo "no binaries in $TARGET and LOCALNET_SKIP_BUILD=1" >&2; exit 1; }
   "$ROOT/build.sh" 2>&1 | tee "$LOGS_DIR/build.log" | tail -n 3
 fi
@@ -39,7 +40,7 @@ for r in committee_0 committee_1 operator_0 verifier_0 watchtower_0; do
   rm -f  "$NODES_DIR/$r/"bitvm-node.db* 2>/dev/null || true
   rm -rf "$NODES_DIR/$r/cache" "$NODES_DIR/$r/.bitvm-babe-state" 2>/dev/null || true
 done
-mkdir -p "$SOLDERING_PROOF_PAYLOAD_STORE_PATH"; rm -rf "${SOLDERING_PROOF_PAYLOAD_STORE_PATH:?}"/* 2>/dev/null || true
+mkdir -p "$STARK_GC_DIR"
 rm -f "$RUN_DIR/nodes/"*.pid "$RUN_DIR/"*.pid "$RUN_DIR/tuning.env" 2>/dev/null || true
 rm -rf "$RUN_DIR/overrides" "$RUN_DIR/e2e" 2>/dev/null || true
 rm -f "$STATE_DIR/contracts.json" "$STATE_DIR/subgraph.json"
@@ -76,9 +77,8 @@ step "8. node env files"
 step "9. fund roles (BTC + GOAT top-up)"
 "$ROOT/scripts/fund.sh"
 
-step "10. start miner, proof builder, nodes"
+step "10. start miner and nodes"
 "$ROOT/scripts/miner.sh" start
-"$ROOT/scripts/proof-builder.sh" start
 "$ROOT/scripts/nodes.sh" start
 
 step "11. settle + status"

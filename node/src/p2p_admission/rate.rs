@@ -148,8 +148,6 @@ impl RateLimits {
                 byte_burst: 512 * MIB,
                 byte_per_sec: 32 * MIB,
             },
-            // Generous: one GenCircuits is ~11.5 MiB, and an operator may send a
-            // few graph messages back to back.
             registered_author: TierRate {
                 msg_burst: 8_192,
                 msg_per_sec: 512,

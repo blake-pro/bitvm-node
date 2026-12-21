@@ -5,20 +5,14 @@ use crate::env::*;
 use anyhow::{Context, Result, anyhow, bail};
 use bitcoin::hashes::Hash;
 use bitcoin::key::Keypair;
-use bitcoin::{BlockHash, Txid, XOnlyPublicKey};
+use bitcoin::{BlockHash, Txid};
 use bitcoin_light_client_circuit::{
-    VK_HASH_SIZE, build_watchtower_commitment, decode_operator_public_outputs,
+    decode_operator_public_outputs, decode_watchtower_public_outputs,
 };
-use bitvm_lib::babe_adapter::{
-    DYNAMIC_SLOTS, NUM_PUBLIC_INPUTS, STATIC_SLOTS, StaticInputs, ziren_static_inputs,
-};
-
 use bitvm_lib::types::BitvmGcGraph;
 use client::btc_chain::BTCClient;
 use goat::transactions::base::output_topology;
 use goat::transactions::pre_signed::PreSignedTransaction;
-use p3_bn254_fr::Bn254Fr;
-use p3_field::{PrimeCharacteristicRing, PrimeField};
 use reqwest::Url;
 use serde::Serialize;
 use store::localdb::LocalDB;
@@ -28,7 +22,7 @@ use crate::rpc_service::routes::v1::{
     NODES_OPERATOR_BASE, NODES_WATCHTOWER_BASE, PROOFS_WATCHTOWER_PROOF_TIMEOUT,
 };
 
-use bitcoin_light_client_circuit::hash_operator_constant;
+use super::btc::outpoint_spent_txid;
 use client::http_client::async_client::HttpAsyncClient;
 use proof_builder::api_auth::{ProofBuilderAuthRole, sign_proof_builder_request};
 use proof_builder::{
@@ -39,38 +33,24 @@ use proof_builder::{
 use store::SerializableTxid;
 use tracing::{info, warn};
 use uuid::Uuid;
-use zkm_pcs::PartStarkVerifyingKey;
-use zkm_recursion_core::stark::KoalaBearPoseidon2Outer;
-use zkm_sdk::ZKMProofWithPublicValues;
-use zkm_verifier::{
-    Groth16Verifier, IMM_GROTH16_VK_BYTES, VK_ROOT_BYTES, convert_ark_imm_wrap_vk,
-    decode_zkm_vkey_hash,
-};
 
-use super::btc::outpoint_spent_txid;
-
-pub type VerifyingKey = ark_groth16::VerifyingKey<ark_bn254::Bn254>;
-
-pub type Groth16Proof = ark_groth16::Proof<ark_bn254::Bn254>;
-
-pub type PublicInputs = Vec<ark_bn254::Fr>;
-
-#[derive(Clone)]
 pub struct ValidatedOperatorProof {
-    pub proof: Groth16Proof,
-    pub public_inputs: PublicInputs,
-    pub verifying_key: VerifyingKey,
-    pub public_values: Vec<u8>,
-    pub vk_hash: String,
-    pub zkm_version: String,
+    pub proof: Vec<u8>,
+    pub tape: Vec<u8>,
+    pub public: [u8; 96],
 }
 
-#[derive(Clone)]
-pub struct OperatorStatement {
-    pub static_input: StaticInputs,
-    pub vk_hash: [u8; 32],
-    pub zkm_version: String,
-    pub constant: [u8; 32],
+pub struct WatchtowerEnvelope {
+    pub proof: Vec<u8>,
+    pub public: [u8; 68],
+    pub vk: [u8; 32],
+    pub version: String,
+}
+
+fn packed_key(vk: &str) -> Result<[u8; 32]> {
+    hex::decode(vk.strip_prefix("0x").context("expected hex verifying key")?)?
+        .try_into()
+        .map_err(|_| anyhow!("wrong verifying key length"))
 }
 
 /// What the proof builder said about a requested proof.
@@ -107,31 +87,27 @@ fn unfinished<T>(state: ProofTaskState, error: Option<String>, wait_secs: usize)
     }
 }
 
-fn gen_watchtower_commitment(graph_id: Uuid, proof_data: ProofData) -> Result<Vec<u8>> {
-    let graph_id = graph_id.as_bytes();
-    let proof =
-        proof_data.proof.as_slice().try_into().map_err(|_| anyhow!("invalid proof length"))?;
-    let public_inputs = proof_data.public_inputs.as_slice().try_into().map_err(|_| {
-        anyhow!(
-            "invalid watchtower public inputs length: expected {}, got {}",
-            bitcoin_light_client_circuit::PUBLIC_INPUTS_SIZE,
-            proof_data.public_inputs.len()
-        )
-    })?;
-    if proof_data.vk.len() != VK_HASH_SIZE {
-        bail!("invalid vk_hash length");
-    }
-    if proof_data.zkm_version.is_empty() {
-        bail!("missing zkm_version");
-    }
-
-    Ok(build_watchtower_commitment(
-        graph_id,
-        proof,
-        &public_inputs,
-        &proof_data.vk,
-        &proof_data.zkm_version,
-    ))
+fn watchtower_envelope(data: ProofData) -> Result<WatchtowerEnvelope> {
+    let vk = packed_key(&data.vk)?;
+    let outputs =
+        decode_watchtower_public_outputs(&data.public_inputs).map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(
+        outputs.genesis_sequencer_commit_txid == get_genesis_sequencer_commit_id(),
+        "wrong watchtower genesis"
+    );
+    anyhow::ensure!(!data.zkm_version.is_empty(), "missing Ziren version");
+    zkm_verifier::StarkVerifier::verify_blake3_lightweight_with_packed_vk_hash(
+        &data.proof,
+        &data.public_inputs,
+        &vk,
+    )
+    .map_err(|e| anyhow!("invalid Watchtower STARK: {e:?}"))?;
+    Ok(WatchtowerEnvelope {
+        proof: data.proof,
+        public: data.public_inputs.as_slice().try_into()?,
+        vk,
+        version: data.zkm_version,
+    })
 }
 
 // proof network
@@ -153,7 +129,7 @@ pub async fn get_watchtower_commitment(
     http_client: &HttpAsyncClient,
     instance_id: Uuid,
     graph_id: Uuid,
-) -> Result<ProofPoll<Vec<u8>>> {
+) -> Result<ProofPoll<WatchtowerEnvelope>> {
     let mut storage_processor = local_db.acquire().await?;
     if let Some(graph) = storage_processor.find_graph(&graph_id).await?
         && let Some(challenge_init_txid) = graph.watchtower_challenge_init_txid
@@ -202,9 +178,7 @@ pub async fn get_watchtower_commitment(
             Err(error) => return refused_request(&error).map(ProofPoll::Failed).ok_or(error),
         };
         match response.proof_data {
-            Some(proof_data) => {
-                Ok(ProofPoll::Ready(gen_watchtower_commitment(graph_id, proof_data)?))
-            }
+            Some(proof_data) => Ok(ProofPoll::Ready(watchtower_envelope(proof_data)?)),
             None => {
                 Ok(unfinished(response.state, response.error, get_watchtower_proof_wait_secs()))
             }
@@ -341,105 +315,14 @@ async fn get_operator_committed_blockhash(
 /// Assembles the 96-byte guest pubin:
 pub fn build_operator_guest_pubin(
     btc_best_block_hash: &[u8; 32],
-    pubin_disprove_constant: &[u8; 32],
+    operator_constant: &[u8; 32],
     included_watchtowers: &[u8; 32],
 ) -> [u8; 96] {
     let mut pubin = [0u8; 96];
     pubin[0..32].copy_from_slice(btc_best_block_hash);
-    pubin[32..64].copy_from_slice(pubin_disprove_constant);
+    pubin[32..64].copy_from_slice(operator_constant);
     pubin[64..96].copy_from_slice(included_watchtowers);
     pubin
-}
-
-fn load_part_stark_vk_for_zkm_version(zkm_version: &str) -> Result<Vec<u8>> {
-    let part_stark_vk = Groth16Verifier::try_get_part_stark_vk(zkm_version).ok_or_else(|| {
-        anyhow!("no partial STARK verifying key is bundled for Ziren {zkm_version}")
-    })?;
-    Ok(Vec::from(part_stark_vk))
-}
-
-fn convert_operator_proof_to_ark(
-    proof: &ZKMProofWithPublicValues,
-    vk_hash: &str,
-) -> Result<zkm_verifier::ArkProof> {
-    let part_stark_vk = load_part_stark_vk_for_zkm_version(&proof.zkm_version)?;
-    convert_ark_imm_wrap_vk(proof, vk_hash, &IMM_GROTH16_VK_BYTES, &part_stark_vk)
-        .map_err(|err| anyhow!("failed to convert operator proof to ark format: {err}"))
-}
-
-fn check_operator_public_input_count(public_inputs: &[ark_bn254::Fr]) -> Result<()> {
-    if public_inputs.len() != NUM_PUBLIC_INPUTS {
-        bail!(
-            "operator proof has {} public inputs; expected {NUM_PUBLIC_INPUTS}",
-            public_inputs.len()
-        );
-    }
-    Ok(())
-}
-
-fn operator_static_inputs(public_inputs: &[ark_bn254::Fr]) -> Result<StaticInputs> {
-    check_operator_public_input_count(public_inputs)?;
-    Ok(STATIC_SLOTS.map(|slot| public_inputs[slot]))
-}
-
-pub fn operator_assert_dynamic_input(public_inputs: &[ark_bn254::Fr]) -> Result<ark_bn254::Fr> {
-    check_operator_public_input_count(public_inputs)?;
-    Ok(public_inputs[DYNAMIC_SLOTS[0]])
-}
-
-fn combined_operator_vk_hash(operator_vk_hash: &str, zkm_version: &str) -> Result<[u8; 32]> {
-    if !operator_vk_hash.starts_with("0x") {
-        bail!("configured operator vk hash must use 0x-prefixed Ziren encoding");
-    }
-    let raw_vk_hash = decode_zkm_vkey_hash(operator_vk_hash)
-        .map_err(|e| anyhow!("invalid configured operator vk hash: {e:?}"))?;
-    let part_vk: PartStarkVerifyingKey<KoalaBearPoseidon2Outer> =
-        bincode::deserialize(&load_part_stark_vk_for_zkm_version(zkm_version)?)
-            .context("deserialize operator partial STARK verifying key")?;
-    let base = Bn254Fr::from_u32(256);
-    let mut field_hash = Bn254Fr::ZERO;
-    for byte in raw_vk_hash {
-        field_hash = field_hash * base + Bn254Fr::from_u32(byte as u32);
-    }
-    let combined = zkm_recursion_core::hash_vkey_with_part_vk(&part_vk, field_hash);
-    let bytes = combined.as_canonical_biguint().to_bytes_be();
-    if bytes.len() > 32 {
-        bail!("combined operator verifying key hash exceeds BN254 field encoding");
-    }
-    let mut encoded = [0u8; 32];
-    encoded[32 - bytes.len()..].copy_from_slice(&bytes);
-    Ok(encoded)
-}
-
-fn operator_identity() -> Result<([u8; 32], String, StaticInputs)> {
-    let vk_hash = get_operator_vk_hash()?;
-    let zkm_version = get_operator_zkm_version()?;
-    let combined_hash =
-        combined_operator_vk_hash(&format!("0x{}", hex::encode(vk_hash)), &zkm_version)?;
-    let static_input = ziren_static_inputs(&combined_hash, &VK_ROOT_BYTES);
-    Ok((vk_hash, zkm_version, static_input))
-}
-
-pub fn derive_operator_static_input() -> Result<StaticInputs> {
-    Ok(operator_identity()?.2)
-}
-
-/// Derives the Operator proof identity and graph constant for one challenge-init transaction.
-pub fn derive_operator_statement(
-    graph_id: Uuid,
-    challenge_init_txid: [u8; 32],
-    watchtower_pubkeys: &[XOnlyPublicKey],
-) -> Result<OperatorStatement> {
-    let (vk_hash, zkm_version, static_input) = operator_identity()?;
-    let key_bytes = watchtower_pubkeys.iter().map(XOnlyPublicKey::serialize).collect::<Vec<_>>();
-    let constant = hash_operator_constant(
-        *graph_id.as_bytes(),
-        get_genesis_sequencer_commit_id(),
-        get_goat_gateway_contract_from_env().into_array(),
-        challenge_init_txid,
-        &key_bytes,
-    );
-    Ok(OperatorStatement { static_input, vk_hash, zkm_version, constant })
 }
 
 /// Requests the operator proof for the graph and returns it once it is available and
@@ -554,47 +437,36 @@ pub async fn get_operator_proof(
         ));
     };
 
-    let statement = derive_operator_statement(
-        graph_id,
-        bitvm_graph.watchtower_challenge_init.tx().compute_txid().to_byte_array(),
-        &bitvm_graph.parameters.watchtower_pubkeys,
-    )?;
-    if statement.constant != bitvm_graph.parameters.pubin_disprove_constant {
-        bail!("graph operator constant does not match its watchtower list");
+    let public: [u8; 96] = proof_data.public_inputs.as_slice().try_into()?;
+    let outputs = decode_operator_public_outputs(&public).map_err(anyhow::Error::msg)?;
+    let mut included = [0u8; 32];
+    for (i, &bit) in payload.included_watchtowers.iter().enumerate() {
+        included[i / 8] |= u8::from(bit) << (i % 8);
     }
-
-    let proof: ZKMProofWithPublicValues = bincode::deserialize(proof_data.proof.as_slice())
-        .map_err(|err| anyhow!("failed to deserialize operator proof: {err}"))?;
-
-    let operator_vk_hash_raw = decode_zkm_vkey_hash(&proof_data.vk)
-        .map_err(|e| anyhow!("invalid operator proof vk hash: {e:?}"))?;
-    if operator_vk_hash_raw != statement.vk_hash {
-        bail!("operator proof vk hash does not match configured operator identity");
-    }
-    if proof.zkm_version != statement.zkm_version || proof_data.zkm_version != statement.zkm_version
-    {
-        bail!("operator proof Ziren version does not match configured operator identity");
-    }
-
-    let outputs = decode_operator_public_outputs(&proof.public_values.to_vec())
-        .map_err(|e| anyhow!("invalid operator public outputs: {e}"))?;
-    if outputs.constant != statement.constant {
-        bail!("operator proof constant does not match graph setup");
-    }
-
-    let ark_proof = convert_operator_proof_to_ark(&proof, &proof_data.vk)?;
-    if operator_static_inputs(&ark_proof.public_inputs)? != statement.static_input {
-        bail!("operator proof static public inputs do not match graph setup statement");
-    }
-
-    Ok(ProofPoll::Ready(ValidatedOperatorProof {
-        proof: ark_proof.proof,
-        public_inputs: ark_proof.public_inputs.into(),
-        verifying_key: ark_proof.groth16_vk.into(),
-        public_values: proof.public_values.to_vec(),
-        vk_hash: proof_data.vk,
-        zkm_version: proof.zkm_version,
-    }))
+    anyhow::ensure!(
+        outputs.constant == bitvm_graph.publication.constant
+            && outputs.included_watchtowers == included
+            && BlockHash::from_byte_array(outputs.btc_best_block_hash).to_string()
+                == payload.operator_committed_blockhash,
+        "wrong operator statement"
+    );
+    anyhow::ensure!(
+        packed_key(&proof_data.vk)? == get_operator_vk_hash()?
+            && proof_data.zkm_version == get_operator_zkm_version()?,
+        "wrong operator program"
+    );
+    // The RPC never supplies a filesystem path or an executable tape.
+    let root = std::path::PathBuf::from(std::env::var("STARK_OPERATOR_PROOF_DIR")?);
+    let path = root.join(format!("{}.bin", graph_id.simple()));
+    let tape =
+        std::fs::read(path.with_extension("bin.ztap")).context("missing private Operator ZTAP")?;
+    anyhow::ensure!(
+        !proof_data.proof.is_empty()
+            && std::fs::read(&path)? == proof_data.proof
+            && std::fs::read(path.with_extension("bin.public_inputs.bin"))? == public,
+        "local proof differs from RPC"
+    );
+    Ok(ProofPoll::Ready(ValidatedOperatorProof { proof: proof_data.proof, tape, public }))
 }
 
 /// Tell the proof builder that this watchtower's proof for the graph is no
@@ -632,53 +504,15 @@ pub async fn notify_watchtower_proof_timeout(instance_id: Uuid, graph_id: Uuid) 
     Ok(response.data.is_some())
 }
 
-/// Computes the graph constant committed by the Operator guest and Connector D. It names
-/// this node's Gateway, so the proof must show a withdrawal processed by that contract.
-pub fn get_guest_constant_value(
-    graph_id: Uuid,
-    challenge_init_txid: [u8; 32],
-    watchtower_pubkeys: &[XOnlyPublicKey],
-) -> Result<[u8; 32]> {
-    let key_bytes = watchtower_pubkeys.iter().map(XOnlyPublicKey::serialize).collect::<Vec<_>>();
-    Ok(hash_operator_constant(
-        graph_id.into_bytes(),
-        get_genesis_sequencer_commit_id(),
-        get_goat_gateway_contract_from_env().into_array(),
-        challenge_init_txid,
-        &key_bytes,
-    ))
-}
-
 #[cfg(test)]
 mod commit_pubin_tests {
     use super::*;
 
     #[test]
-    fn watchtower_commitment_uses_genesis_bound_public_outputs() {
-        let graph_id = Uuid::new_v4();
-        let data = |length| ProofData {
-            proof: vec![0; bitcoin_light_client_circuit::PROOF_SIZE],
-            public_inputs: vec![0; length],
-            vk: format!("0x{}", "00".repeat(32)),
-            zkm_version: "v2.0.0".into(),
-        };
-        assert!(
-            gen_watchtower_commitment(graph_id, data(36))
-                .unwrap_err()
-                .to_string()
-                .contains("expected 68")
-        );
-        let mut proof = data(68);
-        let genesis: [u8; 32] = std::array::from_fn(|index| index as u8);
-        proof.public_inputs[36..].copy_from_slice(&genesis);
-        let commitment = gen_watchtower_commitment(graph_id, proof).unwrap();
-        let parsed =
-            bitcoin_light_client_circuit::parse_watchtower_commitment(&commitment).unwrap();
-        assert_eq!(parsed.0, *graph_id.as_bytes());
-        assert_eq!(parsed.6, genesis);
+    fn malformed_watchtower_envelope_is_rejected() {
+        assert!(watchtower_envelope(ProofData::default()).is_err());
     }
 
-    use ark_serialize::CanonicalSerialize;
     use bitcoin::BlockHash;
     use bitcoin::ScriptBuf;
     use client::btc_chain::BTCClient;
@@ -738,28 +572,6 @@ mod commit_pubin_tests {
         assert_eq!(outputs.btc_best_block_hash, [0x11; 32]);
         assert_eq!(outputs.constant, [0x22; 32]);
         assert_eq!(outputs.included_watchtowers, [0x33; 32]);
-
-        let mut digest = zkm_sdk::ZKMPublicValues::from(&pubin).hash_blake3();
-        assert_eq!(digest, *blake3::hash(&pubin).as_bytes());
-        // Only the legacy graph's BN254 input truncates the full STARK digest.
-        digest[0] &= 0x1f;
-        let public_inputs: PublicInputs =
-            zkm_verifier::load_ark_public_inputs_from_bytes(&[0u8; 32], &digest, &VK_ROOT_BYTES)
-                .into();
-        let dynamic_input = operator_assert_dynamic_input(&public_inputs).unwrap();
-        assert_eq!(
-            operator_static_inputs(&public_inputs).unwrap(),
-            ziren_static_inputs(&[0u8; 32], &VK_ROOT_BYTES)
-        );
-
-        let mut expected_xd = *blake3::hash(&pubin).as_bytes();
-        expected_xd[0] &= 0x1f;
-        let mut actual_xd = Vec::new();
-        dynamic_input.serialize_uncompressed(&mut actual_xd).unwrap();
-        // `pi1_xd_to_wots96_msg` serializes the field element most-significant byte first,
-        // whereas the public-input digest is defined in little-endian order.
-        actual_xd.reverse();
-        assert_eq!(actual_xd, expected_xd);
     }
 
     #[tokio::test]

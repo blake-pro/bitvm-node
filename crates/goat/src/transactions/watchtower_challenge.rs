@@ -166,25 +166,6 @@ impl PreSignedTransaction for WatchtowerChallengeInitTransaction {
 }
 
 impl WatchtowerChallengeInitTransaction {
-    pub fn new_for_validation(
-        connector_b: &ConnectorB,
-        connector_e: &ConnectorE,
-        connector_f: &ConnectorF,
-        watchtower_challenge_connectors: &[WatchtowerChallengeConnector],
-        ack_connectors: &[AckConnector],
-        input_0: Input,
-    ) -> Result<Self, Error> {
-        Self::with_completion(
-            connector_b,
-            connector_e,
-            connector_f,
-            watchtower_challenge_connectors,
-            ack_connectors,
-            input_0,
-            None,
-        )
-    }
-
     /// Construct the fixed template with amounts derived before graph signing.
     #[allow(clippy::too_many_arguments)]
     pub fn with_completion(
@@ -194,7 +175,7 @@ impl WatchtowerChallengeInitTransaction {
         watchtower_challenge_connectors: &[WatchtowerChallengeConnector],
         ack_connectors: &[AckConnector],
         input_0: Input,
-        completion: Option<TxOut>,
+        completion: TxOut,
     ) -> Result<Self, Error> {
         if watchtower_challenge_connectors.len() != ack_connectors.len() {
             return Err(Error::Other("watchtower challenge and ACK connector counts differ"));
@@ -203,7 +184,7 @@ impl WatchtowerChallengeInitTransaction {
         let input_0_leaf = 0;
         let _input_0 = connector_b.generate_taproot_leaf_tx_in(input_0_leaf, &input_0);
 
-        let extra = completion.as_ref().map_or(0, |o| o.value.to_sat());
+        let extra = completion.value.to_sat();
         if input_0.amount
             < Amount::from_sat(
                 max_watchtower_challenge_cost(watchtower_challenge_connectors.len())
@@ -250,7 +231,7 @@ impl WatchtowerChallengeInitTransaction {
 
         txouts.push(connector_e_output);
         txouts.push(connector_f_output);
-        txouts.extend(completion);
+        txouts.push(completion);
         txouts.push(anchor_output);
 
         Ok(WatchtowerChallengeInitTransaction {
@@ -332,10 +313,7 @@ impl WatchtowerChallengeInitTransaction {
         use output_topology::watchtower_challenge_init as layout;
         let count = self.tx.output.len();
         let n = layout::watchtower_num(count);
-        tx_output_input(
-            &self.tx,
-            if count.is_multiple_of(2) { layout::stark_anchor(n) } else { layout::anchor(n) },
-        )
+        tx_output_input(&self.tx, layout::anchor(n))
     }
 }
 

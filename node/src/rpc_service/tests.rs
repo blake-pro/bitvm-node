@@ -1,4 +1,4 @@
-use crate::aggregates::graph_scan::{ChallengeSubStatus, VerifierChallengeStatus};
+use crate::aggregates::graph_scan::ChallengeSubStatus;
 use crate::clock::current_time_secs;
 use crate::env::{
     ENV_BITVM_SECRET, ENV_GOAT_CHAIN_URL, ENV_GOAT_GATEWAY_CONTRACT_ADDRESS, ENV_PROOF_SEVER_URL,
@@ -248,7 +248,7 @@ async fn debug_routes_follow_rpc_debug_endpoints_feature() -> Result<(), Box<dyn
         assert_eq!(engine.status().as_u16(), 404);
         let engine_body: Value = engine.json().await?;
         assert_eq!(engine_body["error"], "ENGINE_UNAVAILABLE");
-        assert_eq!(verifier_challenge.status().as_u16(), 401);
+        assert_eq!(verifier_challenge.status().as_u16(), 404);
     } else {
         assert_eq!(status.status().as_u16(), 404);
         assert_eq!(engine.status().as_u16(), 404);
@@ -627,9 +627,11 @@ async fn test_bitvm_api() -> Result<(), Box<dyn std::error::Error>> {
         take1_txid: None,
         challenge_txid: None,
         take2_txid: None,
-        operator_assert_txid: None,
-        verifier_assert_txids: vec![],
-        disprove_txids: vec![],
+        assert_funding_txid: None,
+        assert_reveal_txids: vec![],
+        assert_complete_txid: None,
+        assert_timeout_txid: None,
+        disprove_txid: None,
         watchtower_challenge_timeout_txids: vec![],
         operator_challenge_nack_txids: vec![],
         operator_commit_timeout_txid: None,
@@ -665,9 +667,11 @@ async fn test_bitvm_api() -> Result<(), Box<dyn std::error::Error>> {
         take1_txid: None,
         challenge_txid: None,
         take2_txid: None,
-        operator_assert_txid: None,
-        verifier_assert_txids: vec![],
-        disprove_txids: vec![],
+        assert_funding_txid: None,
+        assert_reveal_txids: vec![],
+        assert_complete_txid: None,
+        assert_timeout_txid: None,
+        disprove_txid: None,
         watchtower_challenge_timeout_txids: vec![],
         operator_challenge_nack_txids: vec![],
         operator_commit_timeout_txid: None,
@@ -929,7 +933,7 @@ fn graph_neighbors_follow_the_kickoff_index_not_the_row_order() {
 #[test]
 fn the_challenge_sub_status_is_reported_only_during_a_challenge() {
     let sub_status = serde_json::to_string(&ChallengeSubStatus {
-        verifier_challenge_status: vec![VerifierChallengeStatus::VerifierAsserted],
+        funding_confirmed: true,
         ..Default::default()
     })
     .unwrap();

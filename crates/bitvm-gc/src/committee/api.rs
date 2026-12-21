@@ -51,10 +51,6 @@ pub fn force_skip_kickoff_pre_sign_num() -> usize {
 pub fn quick_challenge_pre_sign_num() -> usize {
     1
 }
-pub fn disprove_pre_sign_num(verifier_num: usize) -> usize {
-    verifier_num * 2
-}
-
 pub fn sign_pegin_confirm(
     graph: &BitvmGcGraph,
     committee_member_keypair: Keypair,
@@ -143,7 +139,7 @@ pub struct CommitteeMusig2Data<T> {
     pub watchtower_challenge_timeout: Vec<T>,
     pub operator_challenge_nack: Vec<T>,
     pub operator_commit_timeout: Vec<T>,
-    pub disprove: Vec<T>,
+    pub publication: Vec<T>,
     /// Input 1 (the force-skip connector) of Force-Skip-Kickoff.
     pub force_skip_kickoff: Vec<T>,
     /// Input 1 (the force-skip connector) of Quick-Challenge.
@@ -158,7 +154,7 @@ pub type CommitteePartialSignatures = CommitteeMusig2Data<PartialSignature>;
 pub type CommitteeSignatures = CommitteeMusig2Data<TaprootSignature>;
 
 impl<T> CommitteeMusig2Data<T> {
-    pub fn validate_length(&self, watchtower_num: usize, verifier_num: usize) -> Result<()> {
+    pub fn validate_length(&self, watchtower_num: usize, publication_inputs: usize) -> Result<()> {
         ensure!(self.take1.len() == take1_pre_sign_num(), "invalid number of take1");
         ensure!(self.take2.len() == take2_pre_sign_num(), "invalid number of take2");
         ensure!(self.challenge.len() == challenge_pre_sign_num(), "invalid number of challenge");
@@ -176,10 +172,7 @@ impl<T> CommitteeMusig2Data<T> {
             self.operator_commit_timeout.len() == operator_commit_timeout_pre_sign_num(),
             "invalid number of operator commit timeout"
         );
-        ensure!(
-            self.disprove.len() == disprove_pre_sign_num(verifier_num),
-            "invalid number of disprove"
-        );
+        ensure!(self.publication.len() == publication_inputs, "invalid number of publication");
         ensure!(
             self.force_skip_kickoff.len() == force_skip_kickoff_pre_sign_num(),
             "invalid number of force skip kickoff"
@@ -199,7 +192,7 @@ impl<T> CommitteeMusig2Data<T> {
             watchtower_challenge_timeout: vec![],
             operator_challenge_nack: vec![],
             operator_commit_timeout: vec![],
-            disprove: vec![],
+            publication: vec![],
             force_skip_kickoff: vec![],
             quick_challenge: vec![],
         }
@@ -291,21 +284,9 @@ pub fn committee_presign_sighash_digest(graph: &BitvmGcGraph) -> Result<[u8; 32]
         1,
         TapSighashType::All,
     )?;
-    for (index, tx) in graph.disproves.iter().enumerate() {
-        add_sighash(
-            &mut hasher,
-            format!("disprove/{index}/0/none").as_bytes(),
-            tx,
-            0,
-            TapSighashType::None,
-        )?;
-        add_sighash(
-            &mut hasher,
-            format!("disprove/{index}/1/none").as_bytes(),
-            tx,
-            1,
-            TapSighashType::None,
-        )?;
+    hasher.update(b"stark/publication/all");
+    for (tx, input) in graph.publication.committee_inputs() {
+        hasher.update(tx.message(input)?.as_ref());
     }
     add_sighash(
         &mut hasher,
@@ -337,12 +318,12 @@ pub fn committee_nonce_consensus_hash(
         "committee public key and nonce counts differ"
     );
     let watchtower_num = graph.parameters.watchtower_pubkeys.len();
-    let verifier_num = graph.parameters.gc_data.len();
+    let publication_inputs = graph.publication.committee_inputs().count();
     for pub_nonces in ordered_pub_nonces {
-        pub_nonces.validate_length(watchtower_num, verifier_num)?;
+        pub_nonces.validate_length(watchtower_num, publication_inputs)?;
     }
     let agg_nonces = nonces_aggregation(ordered_pub_nonces)?;
-    agg_nonces.validate_length(watchtower_num, verifier_num)?;
+    agg_nonces.validate_length(watchtower_num, publication_inputs)?;
 
     let mut hasher = Sha256::new();
     hasher.update(COMMITTEE_NONCE_CONSENSUS_DOMAIN);
@@ -369,10 +350,10 @@ pub fn committee_pre_sign(
     committee_agg_nonce: CommitteeAggNonces,
     graph: &mut BitvmGcGraph,
 ) -> Result<CommitteePartialSignatures> {
-    let verifier_num = graph.parameters.gc_data.len();
+    let publication_inputs = graph.publication.committee_inputs().count();
     let watchtower_num = graph.parameters.watchtower_pubkeys.len();
-    committee_member_sec_nonce.validate_length(watchtower_num, verifier_num)?;
-    committee_agg_nonce.validate_length(watchtower_num, verifier_num)?;
+    committee_member_sec_nonce.validate_length(watchtower_num, publication_inputs)?;
+    committee_agg_nonce.validate_length(watchtower_num, publication_inputs)?;
 
     let committee_context =
         graph.parameters.instance_parameters.get_committee_context(committee_member_keypair)?;
@@ -453,23 +434,16 @@ pub fn committee_pre_sign(
     }
 
     {
-        // disprove
-        let mut disprove_sigs = vec![];
-        for (i, disprove_tx) in graph.disproves.iter_mut().enumerate() {
-            let sec_nonces = [
-                committee_member_sec_nonce.disprove[i * 2].clone(),
-                committee_member_sec_nonce.disprove[i * 2 + 1].clone(),
-            ];
-            let agg_nonces = [
-                committee_agg_nonce.disprove[i * 2].clone(),
-                committee_agg_nonce.disprove[i * 2 + 1].clone(),
-            ];
-            let sigs = disprove_tx
-                .pre_sign(&committee_context, &sec_nonces, &agg_nonces)
-                .map_err(|e| anyhow::anyhow!("fail to pre-sign {}: {e}", disprove_tx.name()))?;
-            disprove_sigs.extend(sigs);
+        for (i, (tx, input)) in graph.publication.committee_inputs().enumerate() {
+            res.publication.push(stark_partial_signature(
+                tx,
+                input,
+                &graph.parameters.instance_parameters.committee_pubkeys,
+                &committee_member_keypair,
+                committee_member_sec_nonce.publication[i].clone(),
+                &committee_agg_nonce.publication[i],
+            )?);
         }
-        res.disprove = disprove_sigs;
     }
 
     {
@@ -533,7 +507,7 @@ pub fn nonces_aggregation(pub_nonces_vec: &[CommitteePubNonces]) -> Result<Commi
         })?,
         operator_challenge_nack: aggregate_field(pub_nonces_vec, |c| &c.operator_challenge_nack)?,
         operator_commit_timeout: aggregate_field(pub_nonces_vec, |c| &c.operator_commit_timeout)?,
-        disprove: aggregate_field(pub_nonces_vec, |c| &c.disprove)?,
+        publication: aggregate_field(pub_nonces_vec, |c| &c.publication)?,
         force_skip_kickoff: aggregate_field(pub_nonces_vec, |c| &c.force_skip_kickoff)?,
         quick_challenge: aggregate_field(pub_nonces_vec, |c| &c.quick_challenge)?,
     })
@@ -545,11 +519,11 @@ pub fn signature_aggregation(
     graph: &BitvmGcGraph,
 ) -> Result<CommitteeSignatures> {
     let context = graph.parameters.get_base_context();
-    let verifier_num = graph.parameters.gc_data.len();
+    let publication_inputs = graph.publication.committee_inputs().count();
     let watchtower_num = graph.parameters.watchtower_pubkeys.len();
-    agg_nonces.validate_length(watchtower_num, verifier_num)?;
+    agg_nonces.validate_length(watchtower_num, publication_inputs)?;
     for r in partial_sigs {
-        r.validate_length(watchtower_num, verifier_num)?;
+        r.validate_length(watchtower_num, publication_inputs)?;
     }
 
     let mut res: CommitteeSignatures = CommitteeSignatures::new_empty();
@@ -635,22 +609,18 @@ pub fn signature_aggregation(
         Err(e) => bail!("fail to aggregate pre-sigs {}: {e}", graph.operator_commit_timeout.name()),
     };
 
-    // disprove
-    let mut disprove_sigs = vec![];
-    for (i, disprove_tx) in graph.disproves.iter().enumerate() {
-        let _agg_nonces =
-            [agg_nonces.disprove[i * 2].clone(), agg_nonces.disprove[i * 2 + 1].clone()];
-        let mut _partial_sigs = [vec![], vec![]];
-        partial_sigs.iter().for_each(|r| {
-            _partial_sigs[0].push(r.disprove[i * 2]);
-            _partial_sigs[1].push(r.disprove[i * 2 + 1]);
-        });
-        let sigs = disprove_tx.aggregate_pre_sigs(&context, &_partial_sigs, &_agg_nonces).map_err(
-            |e| anyhow::anyhow!("fail to aggregate pre-sigs {}: {e}", disprove_tx.name()),
+    let keys = &graph.parameters.instance_parameters.committee_pubkeys;
+    ensure!(partial_sigs.len() == keys.len(), "missing committee member");
+    let ctx = key_agg_context(keys)?;
+    for (i, (tx, input)) in graph.publication.committee_inputs().enumerate() {
+        let signature = musig2::aggregate_partial_signatures(
+            &ctx,
+            &agg_nonces.publication[i],
+            partial_sigs.iter().map(|row| row.publication[i]),
+            tx.message(input)?.as_ref(),
         )?;
-        disprove_sigs.extend(sigs);
+        res.publication.push(TaprootSignature { signature, sighash_type: TapSighashType::All });
     }
-    res.disprove = disprove_sigs;
 
     // force skip kickoff
     let force_skip_kickoff_agg_nonces = agg_nonces.force_skip_kickoff.clone().try_into().unwrap();
@@ -906,11 +876,11 @@ pub fn verify_graph_committee_partial_sigs(
         committee_pubkeys.contains(committee_pubkey),
         "committee pubkey {committee_pubkey} is not in the committee set"
     );
-    let verifier_num = graph.parameters.gc_data.len();
+    let publication_inputs = graph.publication.committee_inputs().count();
     let watchtower_num = graph.parameters.watchtower_pubkeys.len();
-    pub_nonces.validate_length(watchtower_num, verifier_num)?;
-    agg_nonces.validate_length(watchtower_num, verifier_num)?;
-    partial_sigs.validate_length(watchtower_num, verifier_num)?;
+    pub_nonces.validate_length(watchtower_num, publication_inputs)?;
+    agg_nonces.validate_length(watchtower_num, publication_inputs)?;
+    partial_sigs.validate_length(watchtower_num, publication_inputs)?;
 
     verify_pre_signed_input(
         &graph.take1,
@@ -1010,26 +980,15 @@ pub fn verify_graph_committee_partial_sigs(
         TapSighashType::All,
     )?;
 
-    for (i, tx) in graph.disproves.iter().enumerate() {
-        verify_pre_signed_input(
-            tx,
-            committee_pubkeys,
-            committee_pubkey,
-            &pub_nonces.disprove[i * 2],
-            partial_sigs.disprove[i * 2],
-            &agg_nonces.disprove[i * 2],
-            0,
-            TapSighashType::None,
-        )?;
-        verify_pre_signed_input(
-            tx,
-            committee_pubkeys,
-            committee_pubkey,
-            &pub_nonces.disprove[i * 2 + 1],
-            partial_sigs.disprove[i * 2 + 1],
-            &agg_nonces.disprove[i * 2 + 1],
-            1,
-            TapSighashType::None,
+    let ctx = key_agg_context(committee_pubkeys)?;
+    for (i, (tx, input)) in graph.publication.committee_inputs().enumerate() {
+        verify_partial(
+            &ctx,
+            partial_sigs.publication[i],
+            &agg_nonces.publication[i],
+            committee_pubkey.inner,
+            &pub_nonces.publication[i],
+            *tx.message(input)?.as_ref(),
         )?;
     }
 
@@ -1095,9 +1054,17 @@ pub fn verify_graph_committee_pre_signatures(graph: &BitvmGcGraph) -> Result<()>
         1,
         TapSighashType::All,
     )?;
-    for tx in &graph.disproves {
-        verify_taproot_pre_signed_input(tx, &committee_pubkey, 0, TapSighashType::None)?;
-        verify_taproot_pre_signed_input(tx, &committee_pubkey, 1, TapSighashType::None)?;
+    ensure!(
+        graph.assert_sigs.len() == graph.publication.committee_inputs().count(),
+        "wrong publication signature count"
+    );
+    for ((tx, input), sig) in graph.publication.committee_inputs().zip(&graph.assert_sigs) {
+        ensure!(sig.sighash_type == TapSighashType::All, "unexpected publication sighash");
+        bitcoin::secp256k1::SECP256K1.verify_schnorr(
+            &sig.signature,
+            &tx.message(input)?,
+            &committee_pubkey,
+        )?;
     }
     verify_taproot_pre_signed_input(
         &graph.force_skip_kickoff,
@@ -1143,23 +1110,22 @@ pub fn push_committee_pre_signatures(
     graph: &mut BitvmGcGraph,
     sigs: &CommitteeSignatures,
 ) -> Result<()> {
-    let verifier_num = graph.parameters.gc_data.len();
+    let publication_inputs = graph.publication.committee_inputs().count();
     let watchtower_num = graph.parameters.watchtower_pubkeys.len();
     if graph.committee_pre_signed {
         bail!("already pre-signed by committee".to_string())
     };
-    sigs.validate_length(watchtower_num, verifier_num)?;
+    sigs.validate_length(watchtower_num, publication_inputs)?;
 
     let connector_0 = graph.parameters.connector_0();
     let connector_a = graph.connector_a();
-    let connector_c = graph.connector_c();
-    let connector_d = graph.connector_d();
+    let connector_c = &graph.publication.c;
     let connector_e = graph.connector_e();
     let connector_f = graph.connector_f();
     let ack_connectors = graph.ack_connectors();
 
     // take1
-    graph.take1.push_pre_sigs(&connector_0, &connector_c, sigs.take1.clone().try_into().unwrap());
+    graph.take1.push_pre_sigs(&connector_0, connector_c, sigs.take1.clone().try_into().unwrap());
 
     // take2
     graph.take2.push_pre_sigs(&connector_0, sigs.take2.clone().try_into().unwrap());
@@ -1191,15 +1157,7 @@ pub fn push_committee_pre_signatures(
         sigs.operator_commit_timeout.clone().try_into().unwrap(),
     );
 
-    // disprove
-    let prover_connectors = graph.parameters.prover_connectors();
-    for (i, disprove_tx) in graph.disproves.iter_mut().enumerate() {
-        disprove_tx.push_pre_sigs(
-            &prover_connectors[i],
-            &connector_d,
-            sigs.disprove[i * 2..(i * 2 + 2)].try_into().unwrap(),
-        );
-    }
+    graph.assert_sigs = sigs.publication.clone();
 
     // force skip kickoff and quick challenge
     let force_skip_connector = graph.parameters.force_skip_connector();
@@ -1219,7 +1177,7 @@ pub fn generate_nonce_from_seed(
     graph_index: usize,
     signer_keypair: Keypair,
     watchtower_num: usize,
-    verifier_num: usize,
+    publication_inputs: usize,
 ) -> (CommitteePubNonces, CommitteeSecNonces, CommitteeNonceSignatures) {
     let graph_seed = hkdf_derive_bytes(
         seed.as_bytes(),
@@ -1298,13 +1256,13 @@ pub fn generate_nonce_from_seed(
         }
     }
     {
-        // disprove
-        for _ in 0..disprove_pre_sign_num(verifier_num) {
+        // publication
+        for _ in 0..publication_inputs {
             let (sec_nonce, pub_nonce, nonce_sig) =
                 generate_nonce(signer_keypair, &graph_seed, index);
-            pub_nonces.disprove.push(pub_nonce);
-            sec_nonces.disprove.push(sec_nonce);
-            nonce_sigs.disprove.push(nonce_sig);
+            pub_nonces.publication.push(pub_nonce);
+            sec_nonces.publication.push(sec_nonce);
+            nonce_sigs.publication.push(nonce_sig);
             index += 1;
         }
     }
@@ -1338,10 +1296,10 @@ pub fn verify_nonce_signatures(
     pub_nonces: &CommitteePubNonces,
     nonce_sigs: &CommitteeNonceSignatures,
     watchtower_num: usize,
-    verifier_num: usize,
+    publication_inputs: usize,
 ) -> Result<bool> {
-    pub_nonces.validate_length(watchtower_num, verifier_num)?;
-    nonce_sigs.validate_length(watchtower_num, verifier_num)?;
+    pub_nonces.validate_length(watchtower_num, publication_inputs)?;
+    nonce_sigs.validate_length(watchtower_num, publication_inputs)?;
 
     fn verify_vec(pubkey: &XOnlyPublicKey, nonces: &[PubNonce], sigs: &[SchnorrSignature]) -> bool {
         if nonces.len() != sigs.len() {
@@ -1368,7 +1326,7 @@ pub fn verify_nonce_signatures(
             &pub_nonces.operator_commit_timeout,
             &nonce_sigs.operator_commit_timeout,
         )
-        && verify_vec(pubkey, &pub_nonces.disprove, &nonce_sigs.disprove)
+        && verify_vec(pubkey, &pub_nonces.publication, &nonce_sigs.publication)
         && verify_vec(pubkey, &pub_nonces.force_skip_kickoff, &nonce_sigs.force_skip_kickoff)
         && verify_vec(pubkey, &pub_nonces.quick_challenge, &nonce_sigs.quick_challenge))
 }

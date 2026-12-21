@@ -471,14 +471,14 @@ async fn own_messages_and_unhandled_roles_are_ignored() {
     let t = start(Actor::Operator, false).await;
     let (instance_id, graph_id) = (Uuid::new_v4(), Uuid::new_v4());
     // From this node: nothing to do.
-    let own = t.submit(t.message("GenCircuits", LOCAL_PEER, instance_id, graph_id, None)).await;
+    let own = t.submit(t.message("VerifierReady", LOCAL_PEER, instance_id, graph_id, None)).await;
     t.wait_inbox(&own, EngineInboxState::Applied).await;
     // An operator never ingests a CreateGraph.
     let foreign =
         t.submit(t.message("CreateGraph", "peer-x", instance_id, graph_id, Some(0))).await;
     t.wait_inbox(&foreign, EngineInboxState::Failed).await;
-    // A GenCircuits without a pending session is dropped.
-    let stray = t.submit(t.message("GenCircuits", "peer-v", instance_id, graph_id, None)).await;
+    // A VerifierReady without a pending session is dropped.
+    let stray = t.submit(t.message("VerifierReady", "peer-v", instance_id, graph_id, None)).await;
     t.wait_inbox(&stray, EngineInboxState::Applied).await;
     settle().await;
     assert!(t.calls().is_empty());
@@ -673,12 +673,12 @@ async fn the_operator_start_runs_the_setup_and_posting_closes_every_delivery() {
             ..Default::default()
         },
     );
-    // Reached through a plan of another job: GenCircuits needs a session.
+    // Reached through a plan of another job: VerifierReady needs a session.
     let mut storage = t.db.acquire().await.unwrap();
     storage.upsert_pending_graph_init(&instance_id, OPERATOR, &graph_id).await.unwrap();
     drop(storage);
     t.script(
-        JOB_INGEST_GEN_CIRCUITS,
+        JOB_INGEST_VERIFIER_READY,
         GraphPlan {
             next: vec![NextJob {
                 action: JOB_BUILD_GRAPH.to_string(),
@@ -688,7 +688,8 @@ async fn the_operator_start_runs_the_setup_and_posting_closes_every_delivery() {
             ..Default::default()
         },
     );
-    let circuits = t.submit(t.message("GenCircuits", "peer-v", instance_id, graph_id, None)).await;
+    let circuits =
+        t.submit(t.message("VerifierReady", "peer-v", instance_id, graph_id, None)).await;
     t.wait_inbox(&circuits, EngineInboxState::Applied).await;
     let create =
         t.wait_outbox(&outbox_id(graph_id, "CreateGraph", None), EngineOutboxState::Open).await;
@@ -1458,3 +1459,46 @@ async fn a_copy_stored_after_its_instance_failed_is_obsoleted_by_its_scan() {
 }
 
 mod setup_admission_tests;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reorg_retracts_spends_without_replacing_the_verifier() {
+    use GraphStatus::*;
+    use client::goat_chain::DisproveTxType;
+    let t = start(Actor::Verifier, false).await;
+    let instance = t.insert_instance(InstanceBridgeInStatus::RelayerL2Minted).await;
+    let graph = t.insert_graph(instance, 1, Challenge).await;
+    {
+        let mut db = t.db.acquire().await.unwrap();
+        assert!(db.bind_stark_peer(graph, instance, "verifier", "first").await.unwrap());
+        assert!(!db.bind_stark_peer(graph, instance, "other", "second").await.unwrap());
+    }
+    for (height, from, to, challenge, d) in [
+        (101, Challenge, Disprove, Some(txid(1)), Some(txid(2))),
+        (102, Disprove, Challenge, None, None),
+        (103, Challenge, OperatorKickOff, None, None),
+        (104, OperatorKickOff, Disprove, None, Some(txid(3))),
+    ] {
+        let signals = d
+            .into_iter()
+            .map(|challenge_finish_txid| PegoutSignal::DisproveSent {
+                disprove_type: DisproveTxType::Disprove,
+                index: 0,
+                challenge_finish_txid,
+            })
+            .collect();
+        let mut event = scan(height, from, to, signals, None);
+        event.challenge_txid = challenge;
+        let id = t.submit(event.event(graph).unwrap()).await;
+        t.wait_inbox(&id, EngineInboxState::Applied).await;
+        let mut db = t.db.acquire().await.unwrap();
+        let row = db.find_graph(&graph).await.unwrap().unwrap();
+        assert_eq!(row.status, to.to_string());
+        assert_eq!(row.disprove_txid.map(|tx| tx.0), d);
+        assert_eq!(row.challenge_txid.map(|tx| tx.0), challenge);
+        assert_eq!(
+            db.stark_peer(graph, instance).await.unwrap(),
+            Some(("verifier".into(), "first".into()))
+        );
+    }
+    t.stop().await;
+}

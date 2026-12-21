@@ -255,8 +255,23 @@ impl GcArtifactStore {
         })
     }
 
+    pub(crate) fn has_tables(&self, id: uuid::Uuid) -> Result<bool> {
+        let dir = self.root.join(id.to_string());
+        if !dir.try_exists()? {
+            return Ok(false);
+        }
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.join(OBJECTS[1]).try_exists()? || path.join(OBJECTS[2]).try_exists()? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Remove only public files after settlement finality and all dispute windows.
-    pub fn reclaim(&self, g: &Graph, state: Retention) -> Result<bool> {
+    pub fn reclaim(&self, manifest: &Manifest, state: Retention) -> Result<bool> {
+        let g = &manifest.statement.graph;
         g.validate(Some(&crate::env::stark_network()?))?;
         let _guard = self.reserve(g, 0, 0)?;
         let Some((_, height)) = state.terminal else { return Ok(false) };
@@ -267,13 +282,20 @@ impl GcArtifactStore {
         {
             return Ok(false);
         }
-        let dir = self.root.join(g.id().to_string());
-        if !dir.exists() {
-            return Ok(false);
+        // Historical graph reconstruction still needs the public keys.
+        let dir = self.root.join(manifest.prefix());
+        let mut changed = false;
+        for name in &OBJECTS[1..] {
+            match fs::remove_file(dir.join(name)) {
+                Ok(()) => changed = true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e.into()),
+            }
         }
-        fs::remove_dir_all(dir)?;
-        File::open(&self.root)?.sync_all()?;
-        Ok(true)
+        if changed {
+            File::open(dir)?.sync_all()?;
+        }
+        Ok(changed)
     }
 }
 
@@ -297,6 +319,62 @@ fn resume(mut source: impl Read + Seek, path: &Path, obj: Object) -> Result<()> 
         return Err(e);
     }
     Ok(())
+}
+
+/// All roles pin the circuit locally. Peers supply only a checked relative object namespace.
+pub struct StarkRuntime {
+    pub circuit: Circuit,
+    pub store: GcArtifactStore,
+}
+
+impl StarkRuntime {
+    pub fn get() -> Result<&'static Self> {
+        static RUNTIME: std::sync::OnceLock<Result<StarkRuntime, String>> =
+            std::sync::OnceLock::new();
+        crate::env::stark_network()?;
+        RUNTIME
+            .get_or_init(|| Self::load().map_err(|e| format!("{e:#}")))
+            .as_ref()
+            .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    fn load() -> Result<Self> {
+        let tape = std::env::var("STARK_CIRCUIT_TAPE").context("missing STARK_CIRCUIT_TAPE")?;
+        let circuit = Circuit::from_local_tape(&fs::read(tape)?)?;
+        bitvm_lib::stark_gc::publication::kickoff_budget(circuit.layout(), 1)?;
+        let root = std::env::var("STARK_GC_DIR").context("missing STARK_GC_DIR")?;
+        ensure!(!root.trim().is_empty(), "empty STARK_GC_DIR");
+        let store = GcArtifactStore::new(
+            root.into(),
+            Limits {
+                disk_floor: 2 << 30,
+                memory_bytes: std::env::var("STARK_GC_MEMORY_BYTES")
+                    .map_or(Ok(16u64 << 30), |v| v.parse())?,
+                io_jobs: 1,
+                cpu_threads: std::thread::available_parallelism()?.get(),
+                safe_blocks: crate::env::get_btc_block_confirms(bitcoin::Network::Regtest).max(1),
+            },
+        )?;
+        Ok(Self { circuit, store })
+    }
+
+    pub fn check(&self, params: &bitvm_lib::types::BitvmGcGraphParameters) -> Result<()> {
+        crate::env::validate_stark_graph(params)?;
+        let slot = &params.gc_data[0];
+        let m = &slot.manifest;
+        let network = crate::env::stark_network()?;
+        let graph = Graph::new(
+            Some(&network),
+            params.network(),
+            params.graph_id,
+            params.operator_pubkey,
+            &[slot.verifier_pubkey],
+            self.circuit.id(),
+        )?;
+        m.check(Some(&network), &graph, self.circuit.layout())?;
+        self.store.verify(&graph, &self.circuit, m, m.commitment, m.statement.reject_hash, None)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -357,7 +435,6 @@ mod tests {
         assert_eq!(fs::metadata(path).unwrap().len(), 0);
     }
 
-    #[cfg(feature = "mock-gc")]
     #[test]
     fn lifecycle() {
         let Ok(stage) = std::env::var("STARK_GC_TEST_CHILD") else {
@@ -383,7 +460,7 @@ mod tests {
                 let sender = GcArtifactStore::new(dir.join("public"), limits()).unwrap();
                 let receiver = GcArtifactStore::new(dir.join("receiver"), limits()).unwrap();
                 let public = [5; 96];
-                let tape = bitvm_lib::mock_gc::stark_tape(&public, true);
+                let tape = bitvm_lib::stark_gc::sample_tape(&public, true);
                 let circuit = Circuit::from_local_tape(&tape).unwrap();
                 let g = graph(9, circuit.id());
                 let master = [7; 32];
@@ -426,7 +503,7 @@ mod tests {
                     outpoints: &points,
                 };
                 let wrong_public = [6; 96];
-                let wrong_tape = bitvm_lib::mock_gc::stark_tape(&wrong_public, true);
+                let wrong_tape = bitvm_lib::stark_gc::sample_tape(&wrong_public, true);
                 let wrong = AssertFreeze {
                     proof: b"other",
                     tape: &wrong_tape,
@@ -472,15 +549,17 @@ mod tests {
                 };
                 // Elapsed blocks alone cannot settle a challenge awaiting Funding.
                 let waiting = Retention { terminal: None, ..retention(10_000, false) };
-                assert!(!sender.reclaim(&g, waiting).unwrap());
+                assert!(!sender.reclaim(&m, waiting).unwrap());
                 assert!(source.exists());
-                assert!(!sender.reclaim(&g, retention(107, false)).unwrap());
-                assert!(!sender.reclaim(&g, retention(108, true)).unwrap());
+                assert!(!sender.reclaim(&m, retention(107, false)).unwrap());
+                assert!(!sender.reclaim(&m, retention(108, true)).unwrap());
                 let guard = sender.reserve(&g, 0, 0).unwrap();
-                assert!(sender.reclaim(&g, retention(108, false)).is_err());
+                assert!(sender.reclaim(&m, retention(108, false)).is_err());
                 drop(guard);
-                assert!(sender.reclaim(&g, retention(108, false)).unwrap());
-                assert!(!source.exists());
+                assert!(sender.reclaim(&m, retention(108, false)).unwrap());
+                assert!(source.exists());
+                assert!(sender.root.join(m.prefix()).join("wots.bin").exists());
+                assert!(!sender.reclaim(&m, retention(108, false)).unwrap());
                 assert!(signer.freeze_assert(input(b"new proof")).await.is_err());
                 assert!(signer.pending(scope, &Default::default()).await.is_err());
                 assert!(db.frozen_wots(scope).await.unwrap().ready);

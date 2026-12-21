@@ -43,9 +43,59 @@ impl Core {
                 .status
                 .success()
         );
+        let network: Value = serde_json::from_str(&core.call("getnetworkinfo", &[])).unwrap();
+        assert_eq!(network["version"], 310000, "strict fixture requires Bitcoin Core 31.0");
         core.call("createwallet", &["test"]);
         core.mine(101);
+        core.check_standard_policy();
         core
+    }
+
+    fn check_standard_policy(&self) {
+        // A signed spend to bare OP_TRUE is consensus-valid but nonstandard.
+        let coins: Value = serde_json::from_str(&self.call("listunspent", &[])).unwrap();
+        let c = &coins[0];
+        let mut tx = Transaction {
+            version: bitcoin::transaction::Version::TWO,
+            lock_time: bitcoin::absolute::LockTime::ZERO,
+            input: vec![bitcoin::TxIn {
+                previous_output: OutPoint::new(
+                    c["txid"].as_str().unwrap().parse().unwrap(),
+                    c["vout"].as_u64().unwrap() as u32,
+                ),
+                ..Default::default()
+            }],
+            output: vec![bitcoin::TxOut {
+                value: Amount::from_sat(4_999_999_000),
+                script_pubkey: bitcoin::ScriptBuf::from_bytes(vec![0x51]),
+            }],
+        };
+        for standard in [true, false] {
+            if standard {
+                let address: Address<_> = self
+                    .call("getnewaddress", &[])
+                    .parse::<Address<bitcoin::address::NetworkUnchecked>>()
+                    .unwrap()
+                    .require_network(bitcoin::Network::Regtest)
+                    .unwrap();
+                tx.output[0].script_pubkey = address.script_pubkey();
+            } else {
+                tx.output[0].script_pubkey = bitcoin::ScriptBuf::from_bytes(vec![0x51]);
+            }
+            let signed: Value = serde_json::from_str(
+                &self.call("signrawtransactionwithwallet", &[&serialize_hex(&tx)]),
+            )
+            .unwrap();
+            assert_eq!(signed["complete"], true);
+            let r: Value = serde_json::from_str(
+                &self.call("testmempoolaccept", &[&format!("[{}]", signed["hex"])]),
+            )
+            .unwrap();
+            assert_eq!(r[0]["allowed"], standard, "{r}");
+            if !standard {
+                assert_eq!(r[0]["reject-reason"], "scriptpubkey", "{r}");
+            }
+        }
     }
 
     fn cmd(&self, bin: &str) -> Command {

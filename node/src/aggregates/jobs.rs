@@ -12,7 +12,6 @@ use anyhow::{Context, Result};
 use bitcoin::PublicKey;
 use bitcoin::key::Keypair;
 use bitvm_lib::actors::Actor;
-use bitvm_lib::babe_adapter::BabeBundleBuilder;
 use bitvm_lib::keys::OperatorMasterKey;
 use client::btc_chain::BTCClient;
 use client::goat_chain::GOATClient;
@@ -37,7 +36,6 @@ pub struct JobDeps {
     pub goat_client: Arc<GOATClient>,
     /// Proof builder requests of the peg-out jobs.
     pub http_client: Arc<HttpAsyncClient>,
-    pub soldering_builder: Option<Arc<BabeBundleBuilder>>,
     pub metrics_state: MetricsState,
     pub publisher: NetworkPublisher,
 }

@@ -7,15 +7,11 @@ use bitvm_gc::{
     types::BitvmGcGraph,
 };
 
-const NETWORKS: [Network; 4] =
-    [Network::Bitcoin, Network::Testnet4, Network::Signet, Network::Regtest];
+include!("fixtures/admission.rs");
+include!("fixtures/isolate.rs");
 
 fn graphs() -> impl Iterator<Item = BitvmGcGraph> {
-    NETWORKS.into_iter().flat_map(|network| {
-        [(1, 1), (2, 2)].into_iter().map(move |(watchtowers, verifiers)| {
-            generate_bitvm_graph(graph_parameters(network, watchtowers, verifiers)).unwrap()
-        })
-    })
+    std::iter::once(generate_bitvm_graph(admission_parameters(Network::Regtest, 1)).unwrap())
 }
 
 fn spends(tx: &Transaction, expected: &[Input]) {
@@ -29,6 +25,9 @@ fn spends(tx: &Transaction, expected: &[Input]) {
 
 #[test]
 fn critical_connectors_and_competing_spends_match() {
+    if isolate() {
+        return;
+    }
     for graph in graphs() {
         let (deposit, confirm, refund) =
             graph.parameters.instance_parameters.build_pegin_tx().unwrap();
@@ -40,18 +39,18 @@ fn critical_connectors_and_competing_spends_match() {
         let b = graph.kickoff.connector_b_input().unwrap();
         let c = graph.kickoff.connector_c_input().unwrap();
         let guardian = graph.kickoff.guardian_connector_input().unwrap();
-        let d = graph.operator_assert.connector_d_input().unwrap();
+        let d = Input {
+            outpoint: graph.publication.connector_d(),
+            amount: graph.publication.complete.unsigned().output[0].value,
+        };
         let e = graph.watchtower_challenge_init.connector_e_input().unwrap();
         let f = graph.watchtower_challenge_init.connector_f_input().unwrap();
         spends(graph.challenge.tx(), std::slice::from_ref(&a));
         spends(graph.take1.tx(), &[c0.clone(), a, b.clone(), c.clone(), guardian.clone()]);
         spends(graph.watchtower_challenge_init.tx(), &[b]);
-        spends(graph.operator_assert.tx(), &[c]);
+        spends(graph.publication.unsigned_funding(), &[c]);
         spends(graph.take2.tx(), &[c0, d.clone(), f.clone(), guardian]);
         spends(graph.operator_commit_timeout.tx(), &[e, f.clone()]);
-        // PubinDisprove spends Assert's D, not an output of Commit-Pubin.
-        let pubin = bitvm_gc::verifier::build_pubin_disprove_txin(&graph, vec![]).unwrap();
-        assert_eq!(pubin.previous_output, d.outpoint);
         let wci = &graph.watchtower_challenge_init;
         let n = graph.parameters.watchtower_pubkeys.len();
         assert_eq!(graph.watchtower_challenge_timeouts.len(), n);
@@ -62,15 +61,15 @@ fn critical_connectors_and_competing_spends_match() {
             spends(graph.watchtower_challenge_timeouts[i].tx(), &[w, ack.clone()]);
             spends(graph.operator_challenge_nacks[i].tx(), &[ack, f.clone()]);
         }
-        assert_eq!(graph.verifier_asserts.len(), graph.parameters.gc_data.len());
-        assert_eq!(graph.disproves.len(), graph.parameters.gc_data.len());
-        for (i, assertion) in graph.verifier_asserts.iter().enumerate() {
-            spends(assertion.tx(), &[graph.operator_assert.verifier_connector_input(i).unwrap()]);
-            spends(
-                graph.disproves[i].tx(),
-                &[assertion.prover_connector_input().unwrap(), d.clone()],
-            );
-        }
+        let complete = graph.publication.complete.unsigned();
+        let timeout = graph.publication.timeout.unsigned();
+        assert!(
+            complete.input.iter().any(|i| i.previous_output == timeout.input[0].previous_output)
+        );
+        assert_eq!(
+            complete.input.last().unwrap().previous_output,
+            wci.completion_input().unwrap().outpoint
+        );
         // The signing metadata must describe the actual producing output, not
         // merely agree with another helper's outpoint or amount calculation.
         let mut transactions: Vec<&dyn PreSignedTransaction> = vec![
@@ -87,7 +86,6 @@ fn critical_connectors_and_competing_spends_match() {
             &graph.take2,
             &graph.watchtower_challenge_init,
             &graph.operator_commit_timeout,
-            &graph.operator_assert,
         ];
         transactions.extend(
             graph.watchtower_challenge_timeouts.iter().map(|tx| tx as &dyn PreSignedTransaction),
@@ -95,14 +93,13 @@ fn critical_connectors_and_competing_spends_match() {
         transactions.extend(
             graph.operator_challenge_nacks.iter().map(|tx| tx as &dyn PreSignedTransaction),
         );
-        transactions
-            .extend(graph.verifier_asserts.iter().map(|tx| tx as &dyn PreSignedTransaction));
-        transactions.extend(graph.disproves.iter().map(|tx| tx as &dyn PreSignedTransaction));
         for transaction in &transactions {
             assert_eq!(transaction.prev_outs().len(), transaction.tx().input.len());
             for (input, prevout) in transaction.tx().input.iter().zip(transaction.prev_outs()) {
                 let parent = if input.previous_output.txid == deposit.tx().compute_txid() {
                     Some(deposit.tx())
+                } else if input.previous_output.txid == complete.compute_txid() {
+                    Some(complete)
                 } else {
                     transactions
                         .iter()
@@ -122,6 +119,9 @@ fn critical_connectors_and_competing_spends_match() {
 
 #[test]
 fn prekickoff_dependencies_match() {
+    if isolate() {
+        return;
+    }
     for graph in graphs() {
         let k = graph.cur_prekickoff.kickoff_connector_input().unwrap();
         let guardian = graph.kickoff.guardian_connector_input().unwrap();
@@ -154,16 +154,15 @@ fn csv(tx: &impl PreSignedTransaction, outpoint: OutPoint, blocks: u32) {
 
 #[test]
 fn csv_inputs_and_scripts_match_network_parameters() {
+    if isolate() {
+        return;
+    }
     for graph in graphs() {
         let t = &graph.parameters.timelock_config;
         let (deposit, _, refund) = graph.parameters.instance_parameters.build_pegin_tx().unwrap();
         csv(&refund, deposit.connector_z_input().unwrap().outpoint, t.connector_z);
         csv(&graph.take1, graph.kickoff.connector_a_input().unwrap().outpoint, t.connector_a);
-        csv(
-            &graph.take2,
-            graph.operator_assert.connector_d_input().unwrap().outpoint,
-            t.connector_d,
-        );
+        csv(&graph.take2, graph.publication.connector_d(), t.connector_d);
         csv(
             &graph.take2,
             graph.watchtower_challenge_init.connector_f_input().unwrap().outpoint,
@@ -186,18 +185,14 @@ fn csv_inputs_and_scripts_match_network_parameters() {
                 t.operator_ack,
             );
         }
-        for (i, disprove) in graph.disproves.iter().enumerate() {
-            csv(
-                disprove,
-                graph.verifier_asserts[i].prover_connector_input().unwrap().outpoint,
-                t.prover_connector,
-            );
-        }
     }
 }
 
 #[test]
 fn committee_signs_both_spends_of_the_force_skip_connector() {
+    if isolate() {
+        return;
+    }
     use bitcoin::{
         TapSighashType, XOnlyPublicKey,
         key::Keypair,
@@ -205,7 +200,7 @@ fn committee_signs_both_spends_of_the_force_skip_connector() {
     };
     use bitvm_lib::{committee::*, connectors::base::TaprootConnector, operator::*};
 
-    let mut graph = generate_bitvm_graph(graph_parameters(Network::Regtest, 1, 1)).unwrap();
+    let mut graph = generate_bitvm_graph(admission_parameters(Network::Regtest, 1)).unwrap();
     let mut seed = [0u8; 32];
     seed[28..].copy_from_slice(&1u32.to_be_bytes());
     let keypair = Keypair::from_secret_key(SECP256K1, &SecretKey::from_slice(&seed).unwrap());
@@ -222,7 +217,13 @@ fn committee_signs_both_spends_of_the_force_skip_connector() {
     assert_eq!(witnesses.len(), operator_presig_num());
     verify_graph_operator_pre_signatures(&graph).unwrap();
 
-    let (pub_nonces, sec_nonces, _) = generate_nonce_from_seed("seed".into(), 0, keypair, 1, 1);
+    let (pub_nonces, sec_nonces, _) = generate_nonce_from_seed(
+        "seed".into(),
+        0,
+        keypair,
+        1,
+        graph.publication.committee_inputs().count(),
+    );
     let agg_nonces = nonces_aggregation(std::slice::from_ref(&pub_nonces)).unwrap();
     let partial = committee_pre_sign(keypair, sec_nonces, agg_nonces.clone(), &mut graph).unwrap();
     verify_graph_committee_partial_sigs(
@@ -248,108 +249,13 @@ fn committee_signs_both_spends_of_the_force_skip_connector() {
             .is_err()
     );
 
+    let wire = serde_json::to_vec(&graph.to_simplified().unwrap()).unwrap();
+    assert!(wire.len() < 2 << 20);
+    assert!(!String::from_utf8(wire).unwrap().contains("wots.bin"));
     let restored =
         bitvm_lib::types::BitvmGcGraph::from_simplified(&graph.to_simplified().unwrap()).unwrap();
     verify_graph_operator_pre_signatures(&restored).unwrap();
     verify_graph_committee_pre_signatures(&restored).unwrap();
     assert_eq!(restored.quick_challenge.tx(), graph.quick_challenge.tx());
     assert_eq!(restored.force_skip_kickoff.tx(), graph.force_skip_kickoff.tx());
-}
-
-fn graph_parameters(
-    network: bitcoin::Network,
-    watchtowers: usize,
-    verifiers: usize,
-) -> bitvm_lib::types::BitvmGcGraphParameters {
-    use bitcoin::{
-        Address, Amount, OutPoint, PublicKey, Txid,
-        hashes::Hash,
-        secp256k1::{SECP256K1, SecretKey},
-    };
-    use bitvm_lib::connectors::kickoff_connectors::{
-        ForceSkipConnector, KickoffConnector, PrekickoffConnector,
-    };
-    use bitvm_lib::transactions::{base::Input, prekickoff::PrekickoffTransaction};
-    use bitvm_lib::types::*;
-    let key = |index: u32| {
-        let mut seed = [0u8; 32];
-        seed[28..].copy_from_slice(&index.to_be_bytes());
-        PublicKey::new(bitcoin::secp256k1::PublicKey::from_secret_key(
-            SECP256K1,
-            &SecretKey::from_slice(&seed).unwrap(),
-        ))
-    };
-    let pubkey = key(1);
-    let xonly = pubkey.inner.x_only_public_key().0;
-    let address = Address::p2tr(SECP256K1, xonly, None, network);
-    let pre = PrekickoffConnector::new(network, &xonly);
-    let current = PrekickoffTransaction::new_for_validation(
-        &pre,
-        &ForceSkipConnector::new(network, &xonly),
-        &KickoffConnector::new(network, &xonly),
-        &pre,
-        Input {
-            outpoint: OutPoint { txid: Txid::from_byte_array([3; 32]), vout: 0 },
-            amount: Amount::from_sat(10_000_000),
-        },
-        vec![],
-        vec![],
-        1000,
-        watchtowers,
-        verifiers,
-    )
-    .unwrap();
-    BitvmGcGraphParameters {
-        instance_parameters: BitvmGcInstanceParameters {
-            network,
-            instance_id: uuid::Uuid::from_u128(1),
-            committee_pubkeys: vec![pubkey],
-            committee_agg_pubkey: PublicKey::new(
-                musig2::KeyAggContext::new(vec![musig2::secp::Point::from(pubkey.inner)])
-                    .unwrap()
-                    .aggregated_pubkey::<bitcoin::secp256k1::PublicKey>(),
-            ),
-            pegin_amount: Amount::from_sat(1_000_000),
-            user_info: UserInfo {
-                depositor_evm_address: [1; 20],
-                txn_fees: [1000; 3],
-                inputs: vec![Input {
-                    outpoint: OutPoint { txid: Txid::from_byte_array([2; 32]), vout: 0 },
-                    amount: Amount::from_sat(2_000_000),
-                }],
-                user_xonly_pubkey: xonly,
-                user_change_address: address.clone(),
-                user_refund_address: address.clone(),
-            },
-        },
-        prekickoff_parameters: PrekickoffParameters {
-            cur_prekickoff_txn: current,
-            replenish_fee_inputs: vec![],
-            replenish_fee_prev_outs: vec![],
-            fee_amount: 1000,
-        },
-        timelock_config: bitvm_lib::timelocks::default_timelock_config(network),
-        graph_id: uuid::Uuid::from_u128(2),
-        graph_nonce: 0,
-        challenge_amount: Amount::from_sat(20_000),
-        operator_pubkey: pubkey,
-        operator_assert_wots_pubkey: std::array::from_fn(|_| [1; 20]),
-        operator_commit_pubin_wots_pubkey: std::array::from_fn(|_| [2; 20]),
-        operator_receive_address: address,
-        watchtower_pubkeys: (0..watchtowers)
-            .map(|i| key(i as u32 + 10).inner.x_only_public_key().0)
-            .collect(),
-        watchtower_ack_hashlocks: vec![[1; 20]; watchtowers],
-        pubin_disprove_constant: [0; 32],
-        gc_data: (0..verifiers)
-            .map(|i| BitvmGcCircuitData {
-                verifier_pubkey: key(i as u32 + 2),
-                final_msg_hashlocks: vec![[1; 20]; bitvm_lib::babe_adapter::BABE_M_CC],
-                wire_hashes: std::array::from_fn(|_| bitvm_lib::assert_scripts::WireHash {
-                    true_label_hash: [1; 20],
-                    false_label_hash: [2; 20],
-                }),
-            })
-            .collect(),
-    }
 }

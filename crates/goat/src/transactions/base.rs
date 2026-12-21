@@ -22,10 +22,6 @@ pub const ACCELERATE_FEE_MULTIPLIER: u64 = 2;
 pub const MIN_RELAY_FEE_KICKOFF: u64 = relay_fee(500);
 pub const MIN_RELAY_FEE_TAKE_1: u64 = relay_fee(500);
 pub const MIN_RELAY_FEE_TAKE_2: u64 = relay_fee(500);
-pub const MIN_RELAY_FEE_VERIFIER_ASSERT: u64 = relay_fee(60000);
-pub const MIN_RELAY_FEE_WRONGLY_CHALLENGED: u64 = relay_fee(1500);
-pub const MIN_RELAY_FEE_DISPROVE: u64 = relay_fee(800);
-pub const MIN_RELAY_FEE_PUBIN_DISPROVE: u64 = relay_fee(800);
 pub const MIN_RELAY_FEE_WATCHTOWER_CHALLENGE_TIMEOUT: u64 = relay_fee(500);
 pub const MIN_RELAY_FEE_OPERATOR_CHALLENGE_ACK: u64 = relay_fee(500);
 pub const MIN_RELAY_FEE_OPERATOR_CHALLENGE_NACK: u64 = relay_fee(800);
@@ -34,24 +30,6 @@ pub const MIN_RELAY_FEE_OPERATOR_COMMIT_TIMEOUT: u64 = relay_fee(800);
 pub const P2A_AMOUNT: u64 = 240;
 pub const fn min_relay_fee_watchtower_challenge_init(watchtower_num: usize) -> u64 {
     relay_fee(watchtower_num * 200 + 400)
-}
-pub const fn min_relay_fee_operator_assert(num_verifier: usize) -> u64 {
-    relay_fee(num_verifier * 100 + 15000)
-}
-pub const fn wrongly_challenged_input_amount() -> u64 {
-    MIN_RELAY_FEE_WRONGLY_CHALLENGED + P2A_AMOUNT
-}
-pub const fn verifier_assert_prover_output_amount() -> u64 {
-    max(DUST_AMOUNT, wrongly_challenged_input_amount())
-}
-pub const fn verifier_assert_input_amount() -> u64 {
-    MIN_RELAY_FEE_VERIFIER_ASSERT + verifier_assert_prover_output_amount() + P2A_AMOUNT
-}
-pub const fn disprove_input_amount() -> u64 {
-    MIN_RELAY_FEE_DISPROVE + P2A_AMOUNT
-}
-pub const fn pubin_disprove_input_amount() -> u64 {
-    MIN_RELAY_FEE_PUBIN_DISPROVE + P2A_AMOUNT
 }
 pub const fn watchtower_challenge_timeout_input_amount() -> u64 {
     MIN_RELAY_FEE_WATCHTOWER_CHALLENGE_TIMEOUT + P2A_AMOUNT
@@ -83,25 +61,6 @@ pub const fn connector_f_output_amount() -> u64 {
         ),
     )
 }
-pub const fn connector_d_assert_output_amount() -> u64 {
-    let disprove_connector_d_amount =
-        if disprove_input_amount() > verifier_assert_prover_output_amount() {
-            disprove_input_amount() - verifier_assert_prover_output_amount()
-        } else {
-            0
-        };
-
-    max(max(DUST_AMOUNT, disprove_connector_d_amount), pubin_disprove_input_amount())
-}
-pub const fn operator_assert_input_amount(num_verifier: usize) -> u64 {
-    min_relay_fee_operator_assert(num_verifier)
-        + num_verifier as u64 * verifier_assert_input_amount()
-        + connector_d_assert_output_amount()
-        + P2A_AMOUNT
-}
-pub const fn max_assert_cost(num_verifier: usize) -> u64 {
-    operator_assert_input_amount(num_verifier)
-}
 pub const fn max_watchtower_challenge_cost(num_watchtowers: usize) -> u64 {
     min_relay_fee_watchtower_challenge_init(num_watchtowers)
         + num_watchtowers as u64
@@ -110,14 +69,6 @@ pub const fn max_watchtower_challenge_cost(num_watchtowers: usize) -> u64 {
         + connector_f_output_amount()
         + P2A_AMOUNT
 }
-pub const fn max_pegout_cost(num_watchtowers: usize, num_verifier: usize) -> u64 {
-    max_assert_cost(num_verifier)
-        + max_watchtower_challenge_cost(num_watchtowers)
-        + MIN_RELAY_FEE_KICKOFF
-        + DUST_AMOUNT * 2
-        + P2A_AMOUNT
-}
-
 #[derive(Serialize, Deserialize, Eq, PartialEq, Clone)]
 pub struct Input {
     #[serde(with = "consensus::serde::With::<consensus::serde::Hex>")]
@@ -263,66 +214,23 @@ pub mod output_topology {
         }
 
         pub const fn anchor(watchtower_num: usize) -> usize {
-            connector_f(watchtower_num) + 1
+            completion(watchtower_num) + 1
         }
 
         pub const fn output_num(watchtower_num: usize) -> usize {
             anchor(watchtower_num) + 1
         }
 
-        /// The STARK join occupies the legacy anchor position immediately after F.
         pub const fn completion(watchtower_num: usize) -> usize {
             connector_f(watchtower_num) + 1
         }
 
-        pub const fn stark_anchor(watchtower_num: usize) -> usize {
-            completion(watchtower_num) + 1
-        }
-
         pub const fn watchtower_num(output_num: usize) -> usize {
-            if output_num < 3 {
+            if output_num < 4 {
                 0
             } else {
-                (output_num - 3) / 2
+                (output_num - 4) / 2
             }
-        }
-    }
-
-    pub mod operator_assert {
-        pub const VERIFIER_CONNECTOR_START: usize = 0;
-
-        pub const fn verifier_connector(index: usize) -> usize {
-            VERIFIER_CONNECTOR_START + index
-        }
-
-        pub const fn connector_d(verifier_num: usize) -> usize {
-            VERIFIER_CONNECTOR_START + verifier_num
-        }
-
-        pub const fn anchor(verifier_num: usize) -> usize {
-            connector_d(verifier_num) + 1
-        }
-
-        pub const fn output_num(verifier_num: usize) -> usize {
-            anchor(verifier_num) + 1
-        }
-
-        pub const fn verifier_num(output_num: usize) -> usize {
-            output_num.saturating_sub(2)
-        }
-    }
-
-    pub mod verifier_assert {
-        pub const PROVER_CONNECTOR: usize = 0;
-        pub const ANCHOR: usize = 1;
-        pub const OUTPUT_NUM: usize = ANCHOR + 1;
-
-        pub const fn prover_connector() -> usize {
-            PROVER_CONNECTOR
-        }
-
-        pub const fn anchor() -> usize {
-            ANCHOR
         }
     }
 }

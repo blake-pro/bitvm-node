@@ -161,7 +161,8 @@ pub fn check_envelope(
         if data.len() > limits.max_binary_bytes {
             return Err(DropReason::OversizedBinary);
         }
-    } else if data.len() > limits.max_json_bytes {
+        return Err(DropReason::UnexpectedBinaryKind);
+    } else if data.len() > limits.max_json_bytes.min(2 << 20) {
         return Err(DropReason::OversizedJson);
     }
     Ok(())
@@ -430,17 +431,14 @@ pub async fn evaluate_inbound_message(
     let Ok(message) = GOATMessage::deserialize_message(data).await else {
         return Ok(InboundVerdict::Drop(DropReason::Undecodable));
     };
-    // Require GenCircuits inside the binary envelope.
-    if GOATMessage::is_binary_envelope(data)
-        && !matches!(message.content, GOATMessageContent::GenCircuits(_))
-    {
-        return Ok(InboundVerdict::Drop(DropReason::UnexpectedBinaryKind));
-    }
     // A verifier's endorsement of the graph parameters comes from the closed
     // on-chain verifier set; once that set is loaded nobody else gets a
     // committee node to verify one, which costs chain reads.
-    if matches!(message.content, GOATMessageContent::VerifierGraphParamsEndorsement(_))
-        && gates.registry.verifier_set_loaded()
+    if matches!(
+        message.content,
+        GOATMessageContent::VerifierReady(_)
+            | GOATMessageContent::VerifierGraphParamsEndorsement(_)
+    ) && gates.registry.verifier_set_loaded()
         && !gates.registry.is_verifier(source)
     {
         return Ok(InboundVerdict::Drop(DropReason::EndorsementFromNonVerifier));

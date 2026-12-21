@@ -49,13 +49,7 @@ bitcoin = { version = "0.32.6" }
 borsh = { version = "1.5.4", features = ["derive"] }
 hex = "0.4.3"
 indexmap = { version = "2.11.0", features = ["serde"] }
-ark-bn254 = { version = "0.5.0", features = ["curve", "scalar_field"], default-features = false }
-ark-ec = "0.5.0"
-ark-groth16 = "0.5.0"
-ark-ff = "0.5.0"
-ark-crypto-primitives = "0.5.0"
 base64 = "0.21"
-ark-serialize = "0.5.0"
 sha2 = "0.10.9"
 hkdf = "0.12.4"
 chacha20poly1305 = "0.10.1"
@@ -106,19 +100,14 @@ zkm-pcs = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f0
 zkm-binary-recursion = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8" }
 zkm-binary-stark = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8" }
 # Must match Ziren's own Plonky3 spec exactly, or the field types differ from Ziren's.
-p3-bn254-fr = { git = "https://github.com/ProjectZKM/Plonky3", rev = "c37bfaabd5aa3b90fe261c8ab1af2753490b5940", package = "p3-bn254" }
 p3-field = { git = "https://github.com/ProjectZKM/Plonky3", rev = "c37bfaabd5aa3b90fe261c8ab1af2753490b5940" }
 p3-multi-stark = { git = "https://github.com/ProjectZKM/Plonky3", rev = "c37bfaabd5aa3b90fe261c8ab1af2753490b5940" }
 
 
 bitvm-lib = { package = "bitvm-gc", path = "crates/bitvm-gc" }
-verifiable-circuit-babe = { git = "https://github.com/GOATNetwork/bitvm-gc", rev = "ff134eb6b4deaa9795c6ac84ce4ab027dfb48e5a", default-features = false, features = ["blake3"] }
 garbled-snark-verifier = { git = "https://github.com/GOATNetwork/bitvm-gc", rev = "ff134eb6b4deaa9795c6ac84ce4ab027dfb48e5a", features = ["_blake3"] }
-soldering-host = { git = "https://github.com/GOATNetwork/bitvm-gc", rev = "ff134eb6b4deaa9795c6ac84ce4ab027dfb48e5a", default-features = false, features = ["blake3"] }
 
-#verifiable-circuit-babe = { path = "../bitvm-gc/verifiable-circuit-babe"}
 #garbled-snark-verifier = { path = "../bitvm-gc/garbled-snark-verifier"}
-#soldering-host = { path = "../bitvm-gc/babe-programs/soldering/host" }
 store = { path = "crates/store" }
 engine = { path = "crates/engine" }
 util = { path = "crates/util" }

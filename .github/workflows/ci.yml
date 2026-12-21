@@ -94,10 +94,26 @@ jobs:
       - name: Install Dependencies
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libclang-18-dev
       - name: Launch the Regtest
-        run: cd scripts && docker compose up -d
+        run: |
+          cd scripts
+          docker compose up -d
+          for i in {1..60}; do
+            if curl -fsS http://127.0.0.1:3002/blocks/tip/height | grep -Eq '^[1-9][0-9]{2,}$'; then break; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:3002/blocks/tip/height | grep -Eq '^[1-9][0-9]{2,}$'
+          mkdir -p "$RUNNER_TEMP/core"
+          for tool in bitcoind bitcoin-cli; do
+            path=$(docker exec bitcoind sh -c "command -v $tool")
+            docker cp -L "bitcoind:$path" "$RUNNER_TEMP/core/$tool"
+          done
+          echo "BITCOIN_BIN=$RUNNER_TEMP/core" >> "$GITHUB_ENV"
+          echo "BITCOIN_NETWORK=regtest" >> "$GITHUB_ENV"
       - name: Run all unit tests
         run: |
           set -e
           source ~/.zkm-toolchain/env
           source scripts/stark-env.sh
           cargo test --locked -r --all --all-targets --features rpc-debug-endpoints
+          cargo test --locked -r -p bitvm-gc --test stark_publication -- --ignored --list | grep -Fx 'strict_regtest: test'
+          cargo test --locked -r -p bitvm-gc --test stark_publication strict_regtest -- --ignored --exact

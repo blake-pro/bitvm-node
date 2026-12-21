@@ -17,7 +17,7 @@ log "prepare (deposit)"
 wait_mempool 60 || exit 1
 mine 1
 wait_all inst "$id" UserBroadcastPeginPrepare 240 || exit 1
-log "ceremony running (mock delays 15 s each)"
+log "ceremony running"
 wait_all inst "$id" Presigned 1200 || exit 1
 log "waiting for the relayer's Peg-In-Confirm"
 wait_log committee_0 "Peg-In-Confirm broadcast.*$id\|$id.*Peg-In-Confirm broadcast" 300 || exit 1

@@ -44,7 +44,6 @@ async fn settlement_deps(
             btc_client: Arc::new(btc),
             goat_client: Arc::new(goat),
             http_client: Arc::new(client::http_client::async_client::HttpAsyncClient::new(None)),
-            soldering_builder: None,
             metrics_state,
             publisher,
         },

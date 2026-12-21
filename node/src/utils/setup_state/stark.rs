@@ -138,6 +138,12 @@ impl<'a> StarkSigning<'a> {
         Ok(scope)
     }
 
+    pub async fn assert_started(&self) -> Result<bool> {
+        self.db
+            .wots_used(self.scope(WotsPurpose::Assert, self.manifest.statement.objects[0].hash))
+            .await
+    }
+
     /// Recover after a crash from the private record, without calling the prover.
     pub async fn sign_assert(&self, master: &Digest) -> Result<WotsScope> {
         let network = stark_network()?;

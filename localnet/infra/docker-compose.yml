@@ -7,7 +7,7 @@ x-user: &user "${LOCALNET_UID:-1000}:${LOCALNET_GID:-1000}"
 
 services:
   bitcoind:
-    image: ${BITCOIND_IMAGE:-bitcoin/bitcoin:29}
+    image: ${BITCOIND_IMAGE:-bitcoin/bitcoin:31.0}
     container_name: ${COMPOSE_PROJECT:-bvlocal}-bitcoind
     user: *user
     entrypoint: ["bitcoind"]
@@ -16,7 +16,7 @@ services:
       - -datadir=/bitcoin
       - -server=1
       - -txindex=1
-      - -acceptnonstdtxn=1
+      - -acceptnonstdtxn=0
       - -fallbackfee=0.0002
       - -rpcbind=0.0.0.0
       - -rpcallowip=0.0.0.0/0

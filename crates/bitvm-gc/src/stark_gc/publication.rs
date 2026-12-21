@@ -35,6 +35,8 @@ use goat::{
 };
 use std::num::NonZeroU16;
 
+pub const ASSERT_TIMEOUT_BLOCKS: u16 = 12;
+
 pub const PAPER_LAYOUT: Layout =
     Layout { version: VERSION, input_bits: 520_832, gates: 175_411_008 };
 const GROUP: usize = 11;
@@ -75,6 +77,7 @@ fn output(path: &impl TaprootConnector, sats: u64) -> TxOut {
     }
 }
 
+#[derive(Clone)]
 struct Spend {
     prev: TxOut,
     script: ScriptBuf,
@@ -92,6 +95,7 @@ fn spend(connector: &impl TaprootConnector, leaf: u32, amount: Amount) -> Result
     Ok(Spend { prev: output(connector, amount.to_sat()), script, control })
 }
 
+#[derive(Clone)]
 pub struct Template {
     tx: Transaction,
     signer: XOnlyPublicKey,
@@ -198,6 +202,7 @@ pub struct Terms<'a> {
     pub timeout: NonZeroU16,
 }
 
+#[derive(Clone)]
 pub struct Publication {
     pub kickoff: KickoffTransaction,
     pub wci: WatchtowerChallengeInitTransaction,
@@ -206,7 +211,7 @@ pub struct Publication {
     challenge: Spend,
     a: ConnectorA,
     b: ConnectorB,
-    c: StarkConnector,
+    pub(crate) c: StarkConnector,
     f: ConnectorF,
     guardian: GuardianConnector,
     pub reveals: Vec<Template>,
@@ -280,7 +285,7 @@ impl Publication {
             &challenges,
             &acks,
             kickoff.connector_b_input().map_err(err)?,
-            Some(output(&done, JOIN)),
+            output(&done, JOIN),
         )
         .map_err(err)?;
         let constant = bitcoin_light_client_circuit::hash_operator_constant(
@@ -415,6 +420,18 @@ impl Publication {
             recipient,
         )
         .map_err(err)
+    }
+
+    /// The nonce, signature and replay order is fixed across all roles.
+    pub fn committee_inputs(&self) -> impl Iterator<Item = (&Template, usize)> {
+        self.reveals
+            .iter()
+            .chain([&self.complete, &self.timeout])
+            .flat_map(|tx| (0..tx.unsigned().input.len()).map(move |index| (tx, index)))
+    }
+
+    pub fn connector_d(&self) -> OutPoint {
+        OutPoint::new(self.complete.unsigned().compute_txid(), 0)
     }
 
     /// Reveal signatures commit to this txid before the Operator supplies its witness.

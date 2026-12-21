@@ -10,7 +10,7 @@ export TLA2TOOLS TLC_OPTS
 
 .PHONY: localnet-build localnet-up localnet-down localnet-reset localnet-status e2e-smoke e2e tla-setup tla tla-values
 
-localnet-build:        ## build the mock-gc node + helper binaries into the repo target
+localnet-build:        ## build the STARK node + helper binaries into the repo target
 	$(LOCALNET)/build.sh
 
 localnet-up:           ## adopt / start an existing localnet (infra, miner, proof builder, 5 nodes)

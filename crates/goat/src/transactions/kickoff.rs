@@ -13,8 +13,8 @@ use crate::{
     scripts::p2a_output,
     transactions::{
         base::{
-            max_pegout_cost, max_watchtower_challenge_cost, output_topology, tx_output_input,
-            BaseTransaction, Input, DUST_AMOUNT, MIN_RELAY_FEE_KICKOFF,
+            output_topology, tx_output_input, BaseTransaction, Input, DUST_AMOUNT,
+            MIN_RELAY_FEE_KICKOFF,
         },
         pre_signed::{pre_sign_taproot_input_default, PreSignedTransaction},
     },
@@ -46,29 +46,6 @@ impl PreSignedTransaction for KickoffTransaction {
     }
 }
 impl KickoffTransaction {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new_for_validation(
-        kickoff_connector: &KickoffConnector,
-        connector_a: &ConnectorA,
-        connector_b: &ConnectorB,
-        connector_c: &impl TaprootConnector,
-        guardian_connector: &GuardianConnector,
-        input_0: &Input,
-        watchtower_num: usize,
-        verifier_num: usize,
-    ) -> Result<Self, Error> {
-        Self::with_budget(
-            kickoff_connector,
-            connector_a,
-            connector_b,
-            connector_c,
-            guardian_connector,
-            input_0,
-            max_watchtower_challenge_cost(watchtower_num),
-            max_pegout_cost(watchtower_num, verifier_num),
-        )
-    }
-
     /// Construct the fixed template with amounts derived before graph signing.
     #[allow(clippy::too_many_arguments)]
     pub fn with_budget(

@@ -1,8 +1,8 @@
-mod babe_setup_state_cleanup_task;
 mod event_watch;
 mod node_maintenance_tasks;
 mod sequencer_set_hash_monitor_task;
 mod spv_maintenance_tasks;
+mod stark_cleanup;
 mod swap_maintenance_tasks;
 
 use crate::aggregates::graph_scan::{abandon_unfinished_setups, scan_graphs_on_chain};
@@ -10,12 +10,10 @@ use crate::aggregates::instance_scan::{
     pegin_request_monitor, scan_answer_windows, scan_instances_on_bitcoin,
 };
 use crate::env::{
-    actor_runs_babe_setup_state_cleanup, get_maintenance_subtask_timeout_secs, get_network,
-    get_node_goat_address, get_node_pubkey, is_enable_babe_setup_state_cleanup,
+    get_maintenance_subtask_timeout_secs, get_network, get_node_goat_address, get_node_pubkey,
     is_enable_update_spv_contract, is_relayer,
 };
 use crate::metrics_service::MetricsState;
-use crate::scheduled_tasks::babe_setup_state_cleanup_task::babe_setup_state_cleanup_monitor;
 use crate::scheduled_tasks::node_maintenance_tasks::node_available_pbtc_update_monitor;
 use crate::scheduled_tasks::spv_maintenance_tasks::spv_header_hash_update;
 use crate::scheduled_tasks::swap_maintenance_tasks::swap_escrow_timeout_monitor;
@@ -239,15 +237,6 @@ async fn run_with_history_check(
         crate::p2p_admission::purge_stale_network_events(local_db),
     )
     .await;
-    if is_enable_babe_setup_state_cleanup() && actor_runs_babe_setup_state_cleanup(&actor) {
-        failed |= !run_maintenance_subtask(
-            metrics_state,
-            "babe_setup_state_cleanup_monitor",
-            babe_setup_state_cleanup_monitor(local_db),
-        )
-        .await;
-    }
-
     if actor == Actor::Operator || is_relayer() {
         failed |= !run_maintenance_subtask(
             metrics_state,
@@ -308,6 +297,14 @@ async fn run_with_history_check(
         }
     };
     if matches!(outcome, MaintenanceRunOutcome::Completed) {
+        if actor == Actor::Operator {
+            failed |= !run_maintenance_subtask(
+                metrics_state,
+                "stark_cleanup",
+                stark_cleanup::reclaim_settled(local_db, btc_client, goat_client),
+            )
+            .await;
+        }
         // New peg-in requests become instance rows and `pegin_request` events.
         failed |= !run_maintenance_subtask(
             metrics_state,

@@ -29,15 +29,16 @@ localnet/e2e/run.sh --stop-on-fail
 | Peg-in | Committee signing completes and the graph is posted |
 | Peg-out | An unchallenged claim completes through Take-1 |
 | Valid challenged claim | The Operator completes through Take-2 |
-| Invalid assertion | Verifier-Assert and Disprove prevent the claim |
+| Invalid assertion | Unified Disprove (reject label or public input mismatch) prevents the claim |
 | Back-to-back peg-ins | Setup work queues without losing either instance |
 | Node restart | Interrupted work resumes without duplicate graph creation |
 | Slow or unavailable backends | Pending work recovers after the outage |
 | P2P isolation | Peers reconnect and the protocol resumes |
 
 The [transaction graph](../../transaction-graph.svg) shows the Bitcoin paths.
-Proof verdicts are mocked; these scenarios do not establish cryptographic
-soundness.
+Localnet uses an external STARK proof builder and `M=1` Regtest prototype
+artifacts; these scenarios are for prototype verification and do not provide
+production security guarantees.
 
 ## Results
 

@@ -77,7 +77,7 @@ impl Graph {
 }
 
 /// Small binary-field equality program exercising the same translation and gate stream as Narrow.
-#[cfg(any(test, feature = "mock-gc"))]
+#[cfg(any(test, feature = "test-fixtures"))]
 pub fn sample_tape(public: &[u8; 96], valid: bool) -> Vec<u8> {
     let mut tape = b"ZTAP\x02\0\0\0".to_vec();
     // Eleven inputs span two Reveal shards, including an incomplete last shard.

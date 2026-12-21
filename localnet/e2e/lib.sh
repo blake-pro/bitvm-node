@@ -151,16 +151,6 @@ gs=[item["graph"] for item in json.load(sys.stdin) if item["graph"]["status"]=="
 gs.sort(key=lambda g: g["kickoff_index"])
 print(gs[0]["graph_id"] if gs else "")' <<<"$graphs"
 }
-# set_tuning VAR VALUE / clear_tuning VAR -> runtime override of one MOCK_* knob in run/tuning.env (sourced by
-# nodes.sh at launch, so it takes effect on the next (re)start of a node; localnet.env itself is never edited)
-set_tuning() { local f="$RUN_DIR/tuning.env"; touch "$f"; sed -i "/^export $1=/d" "$f"; echo "export $1=$2" >> "$f"; }
-clear_tuning() { [[ -f "$RUN_DIR/tuning.env" ]] && sed -i "/^export $1=/d" "$RUN_DIR/tuning.env"; true; }
-# tuning_get VAR -> the value a (re)started node would see: run/tuning.env first, then localnet.env
-tuning_get() { local v; v=$(grep -h "^export $1=" "$RUN_DIR/tuning.env" 2>/dev/null | tail -1 | cut -d= -f2-); [[ -n $v ]] && echo "$v" || echo "${!1}"; }
-current_verdict() { { grep -h '^export MOCK_GC_PROOF_VERDICT=' "$RUN_DIR/tuning.env" 2>/dev/null || echo "export MOCK_GC_PROOF_VERDICT=$MOCK_GC_PROOF_VERDICT"; } | tail -1 | cut -d= -f2; }
-# set_verdict valid|always-invalid -> override the verdict and restart operator_0 + verifier_0
-set_verdict() { if [[ $1 == valid ]]; then clear_tuning MOCK_GC_PROOF_VERDICT; else set_tuning MOCK_GC_PROOF_VERDICT "$1"; fi
-  NODES_SH restart operator_0 verifier_0 >/dev/null 2>&1; sleep 10; log "verdict=$1, operator_0 + verifier_0 restarted"; }
 # wait_ready secs -> every node reports bitvm_node_ready 1 (or timeout)
 wait_ready() { local t=0 ok; while :; do ok=1; for n in "${NODES[@]}"; do [[ "$(curl -s --max-time 3 "$(metrics_url "${n%%:*}")" | awk '/^bitvm_node_ready /{print $2}')" == 1 ]] || ok=0; done
   (( ok )) && return 0; (( t >= ${1:-180} )) && { log "TIMEOUT: nodes not ready after ${1:-180}s"; return 1; }; sleep "$POLL"; t=$((t+POLL)); done; }

@@ -20,7 +20,7 @@ use std::str::FromStr;
 use store::localdb::{GraphQuery, LocalDB};
 
 use bitcoin_light_client_circuit::hash_operator_constant;
-use bitvm_lib::babe_adapter::BABE_M_CC;
+
 use bitvm_lib::transactions::base::BaseTransaction;
 
 use super::endorse::{
@@ -172,33 +172,11 @@ pub async fn validate_graph_instance_parameters(
 }
 
 fn validate_graph_policy(parameters: &BitvmGcGraphParameters) -> Result<()> {
-    let verifier_num = parameters.gc_data.len();
-    if verifier_num < min_required_verifier() {
-        bail!(SpecialError::InvalidGraph(format!(
-            "insufficient verifier GC slots: have {}, required {}",
-            verifier_num,
-            min_required_verifier()
-        )));
+    if parameters.genesis != get_genesis_sequencer_commit_id()
+        || parameters.gateway != get_goat_gateway_contract_from_env().into_array()
+    {
+        bail!(SpecialError::InvalidGraph("wrong STARK domain".into()));
     }
-
-    let mut verifier_pubkeys = std::collections::HashSet::new();
-    for gc_data in &parameters.gc_data {
-        if !verifier_pubkeys.insert(XOnlyPublicKey::from(gc_data.verifier_pubkey)) {
-            bail!(SpecialError::InvalidGraph(format!(
-                "duplicate verifier pubkey in GC data: {}",
-                gc_data.verifier_pubkey
-            )));
-        }
-        if gc_data.final_msg_hashlocks.len() != BABE_M_CC {
-            bail!(SpecialError::InvalidGraph(format!(
-                "verifier {} has {} final message hashlocks, expected {}",
-                gc_data.verifier_pubkey,
-                gc_data.final_msg_hashlocks.len(),
-                BABE_M_CC
-            )));
-        }
-    }
-
     let watchtower_num = parameters.watchtower_pubkeys.len();
     if watchtower_num < min_required_watchtower() {
         bail!(SpecialError::InvalidGraph(format!(
@@ -300,6 +278,7 @@ pub async fn validate_init_graph_base(
     .await?;
 
     // Rebuild only after basic checks and chain binding have passed.
+    crate::gc_artifact_store::StarkRuntime::get()?.check(&graph.parameters)?;
     let full_graph = BitvmGcGraph::from_simplified(graph)
         .map_err(|e| SpecialError::InvalidGraph(format!("invalid graph structure: {e}")))?;
     validate_prekickoff_continuity(local_db, &full_graph).await?;
@@ -324,7 +303,7 @@ pub async fn validate_init_graph_base(
         get_genesis_sequencer_commit_id(),
         get_goat_gateway_contract_from_env().into_array(),
         full_graph.watchtower_challenge_init.tx().compute_txid().to_byte_array(),
-        graph.parameters.pubin_disprove_constant,
+        full_graph.publication.constant,
     )?;
 
     // Verify the operator is registered and has enough locked stake.
@@ -482,6 +461,7 @@ pub async fn validate_finalized_graph(
     .await?;
 
     // Rebuild and verify signatures only after binding to both chains.
+    crate::gc_artifact_store::StarkRuntime::get()?.check(&graph.parameters)?;
     let full_graph = BitvmGcGraph::from_simplified(graph)
         .map_err(|e| SpecialError::InvalidGraph(format!("invalid graph structure: {e}")))?;
     verify_graph_operator_pre_signatures(&full_graph)
@@ -506,7 +486,7 @@ pub async fn validate_finalized_graph(
         get_genesis_sequencer_commit_id(),
         get_goat_gateway_contract_from_env().into_array(),
         full_graph.watchtower_challenge_init.tx().compute_txid().to_byte_array(),
-        graph.parameters.pubin_disprove_constant,
+        full_graph.publication.constant,
     )?;
 
     // 3) Validate endorsements: unique, from legitimate committee members, and signatures recover to the provided EVM address
@@ -626,14 +606,6 @@ pub async fn validate_finalized_graph(
     }
 
     Ok(())
-}
-
-pub fn prekickoff_replenishment_amount() -> Amount {
-    Amount::from_sat(500000)
-}
-
-pub fn min_prekickoff_input_amount() -> Amount {
-    Amount::from_sat(200000)
 }
 
 pub fn challenge_amount() -> Amount {

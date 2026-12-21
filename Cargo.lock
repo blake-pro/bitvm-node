@@ -2966,12 +2966,6 @@ name = "bitvm-gc"
 version = "0.4.0"
 dependencies = [
  "anyhow",
- "ark-bn254",
- "ark-crypto-primitives",
- "ark-ec",
- "ark-ff 0.5.0",
- "ark-groth16",
- "ark-serialize 0.5.0",
  "bincode",
  "bitcoin",
  "bitcoin-light-client-circuit",
@@ -2998,15 +2992,12 @@ dependencies = [
  "serde-big-array",
  "serde_json",
  "sha2 0.10.9",
- "soldering-host",
  "strum 0.26.3",
  "tempfile",
  "tokio",
  "tracing",
  "uuid",
- "verifiable-circuit-babe",
  "whir-gc",
- "zkm-sdk",
 ]
 
 [[package]]
@@ -3015,9 +3006,6 @@ version = "0.4.0"
 dependencies = [
  "alloy",
  "anyhow",
- "ark-bn254",
- "ark-groth16",
- "ark-serialize 0.5.0",
  "async-trait",
  "aws-config",
  "aws-sdk-s3",
@@ -3051,8 +3039,6 @@ dependencies = [
  "musig2",
  "node-macros",
  "once_cell",
- "p3-bn254",
- "p3-field 0.8.0",
  "prometheus-client",
  "proof-builder",
  "rand 0.8.8",
@@ -3079,8 +3065,6 @@ dependencies = [
  "uuid",
  "verifier",
  "zeroize",
- "zkm-pcs",
- "zkm-recursion-core",
  "zkm-sdk",
  "zkm-verifier",
 ]
@@ -5202,7 +5186,6 @@ dependencies = [
  "ark-serialize 0.5.0",
  "bincode",
  "blake3",
- "getrandom 0.2.17",
  "itertools 0.13.0",
  "num-bigint 0.4.6",
  "num-traits",
@@ -11031,7 +11014,7 @@ dependencies = [
  "k256",
  "p256",
  "revm-primitives",
- "ripemd 0.1.3",
+ "ripemd",
  "sha2 0.10.9",
  "substrate-bn 0.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
@@ -11089,15 +11072,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bd124222d17ad93a644ed9d011a40f4fb64aa54275c08cc216524a9ea82fb09f"
 dependencies = [
  "digest 0.10.7",
-]
-
-[[package]]
-name = "ripemd"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4dd4211456b4172d7e44261920c25acf07367c4f04bb5f5d54fc21b090d9b159"
-dependencies = [
- "digest 0.11.3",
 ]
 
 [[package]]
@@ -12115,26 +12089,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "soldering-host"
-version = "1.1.0"
-source = "git+https://github.com/GOATNetwork/bitvm-gc?rev=ff134eb6b4deaa9795c6ac84ce4ab027dfb48e5a#ff134eb6b4deaa9795c6ac84ce4ab027dfb48e5a"
-dependencies = [
- "ark-bn254",
- "ark-crypto-primitives",
- "ark-ff 0.5.0",
- "ark-groth16",
- "ark-relations",
- "bitvm",
- "garbled-snark-verifier",
- "rand 0.8.8",
- "rand_chacha 0.3.1",
- "tracing",
- "verifiable-circuit-babe",
- "zkm-build",
- "zkm-sdk",
-]
-
-[[package]]
 name = "spin"
 version = "0.9.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12771,7 +12725,7 @@ dependencies = [
  "num-traits",
  "once_cell",
  "prost 0.13.5",
- "ripemd 0.1.3",
+ "ripemd",
  "serde",
  "serde_bytes",
  "serde_json",
@@ -13700,37 +13654,6 @@ dependencies = [
  "git2",
  "rustversion",
  "time",
-]
-
-[[package]]
-name = "verifiable-circuit-babe"
-version = "0.0.1"
-source = "git+https://github.com/GOATNetwork/bitvm-gc?rev=ff134eb6b4deaa9795c6ac84ce4ab027dfb48e5a#ff134eb6b4deaa9795c6ac84ce4ab027dfb48e5a"
-dependencies = [
- "aes",
- "ark-bn254",
- "ark-crypto-primitives",
- "ark-ec",
- "ark-ff 0.5.0",
- "ark-groth16",
- "ark-relations",
- "ark-serialize 0.5.0",
- "bincode",
- "bitcoin",
- "bitvm",
- "blake3",
- "cfg-if",
- "garbled-snark-verifier",
- "rand 0.8.8",
- "rand_chacha 0.3.1",
- "rayon",
- "ripemd 0.2.0",
- "serde",
- "sha2 0.10.9",
- "tracing",
- "zkm-sdk",
- "zkm-verifier",
- "zkm-zkvm",
 ]
 
 [[package]]
@@ -15460,11 +15383,6 @@ version = "2.2.0"
 source = "git+https://github.com/blake-pro/Ziren?rev=89896adc37ff4a6f05ab198f9053e7292f9d5aa8#89896adc37ff4a6f05ab198f9053e7292f9d5aa8"
 dependencies = [
  "anyhow",
- "ark-bn254",
- "ark-ec",
- "ark-ff 0.5.0",
- "ark-groth16",
- "ark-serialize 0.5.0",
  "bincode",
  "hex",
  "itertools 0.13.0",
@@ -15476,7 +15394,6 @@ dependencies = [
  "p3-koala-bear",
  "p3-symmetric 0.8.0",
  "p3-util 0.8.0",
- "rayon",
  "serde",
  "sha2 0.10.9",
  "strum_macros 0.26.4",
@@ -15485,7 +15402,6 @@ dependencies = [
  "zkm-pcs",
  "zkm-primitives",
  "zkm-recursion-core",
- "zkm-sdk",
 ]
 
 [[package]]

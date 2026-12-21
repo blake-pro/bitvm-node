@@ -238,7 +238,6 @@ pub struct MetricsState {
     withdraw_finalize_total: Family<OutcomeLabels, Counter>,
     goat_gas_balance_wei: Gauge,
     required_stake_sufficient: Gauge,
-    soldering_payload_io_total: Family<OutcomeLabels, Counter>,
     btc_tx_broadcast_total: Family<OutcomeLabels, Counter>,
     event_watch_lag_blocks: Gauge,
     backend_up: Family<BackendLabels, Gauge>,
@@ -316,7 +315,6 @@ impl MetricsState {
         let withdraw_finalize_total = Family::default();
         let goat_gas_balance_wei = Gauge::default();
         let required_stake_sufficient = Gauge::default();
-        let soldering_payload_io_total = Family::default();
         let btc_tx_broadcast_total = Family::default();
         let event_watch_lag_blocks = Gauge::default();
         let readiness = Arc::new(ReadinessState::default());
@@ -521,11 +519,6 @@ impl MetricsState {
                 required_stake_sufficient.clone(),
             );
             registry.register(
-                "bitvm_node_soldering_payload_io",
-                "Total soldering payload read and write outcomes",
-                soldering_payload_io_total.clone(),
-            );
-            registry.register(
                 "bitvm_node_btc_tx_broadcast",
                 "Total Bitcoin transaction broadcast outcomes",
                 btc_tx_broadcast_total.clone(),
@@ -577,7 +570,6 @@ impl MetricsState {
             withdraw_finalize_total,
             goat_gas_balance_wei,
             required_stake_sufficient,
-            soldering_payload_io_total,
             btc_tx_broadcast_total,
             event_watch_lag_blocks,
             backend_up,
@@ -920,12 +912,6 @@ impl MetricsState {
 
     pub fn apply_required_stake(&self, sufficient: bool) {
         self.required_stake_sufficient.set(i64::from(sufficient));
-    }
-
-    pub fn record_soldering_payload_io(&self, success: bool) {
-        self.soldering_payload_io_total
-            .get_or_create(&OutcomeLabels { outcome: outcome(success) })
-            .inc();
     }
 
     pub fn record_btc_tx_broadcast(&self, success: bool) {

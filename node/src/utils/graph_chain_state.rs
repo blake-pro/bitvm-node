@@ -1,18 +1,15 @@
 //! What both chains say about a graph: its stage and challenge branches.
 
 use anyhow::{Result, anyhow, bail};
-use bitcoin::{OutPoint, Script, Transaction, Txid};
+use bitcoin::{OutPoint, Transaction, Txid};
+use bitvm_lib::stark_gc::publication::is_disprove;
 use bitvm_lib::types::BitvmGcGraph;
 use client::{btc_chain::BTCClient, goat_chain::GOATClient};
-use goat::connectors::base::TaprootConnector;
-use goat::connectors::connector_d::{
-    CONNECTOR_D_N_OF_N_LEAF_INDEX, CONNECTOR_D_PUBIN_DISPROVE_LEAF_INDEX,
-};
 use goat::transactions::base::output_topology;
 use goat::transactions::pre_signed::PreSignedTransaction;
-use store::localdb::{GraphRuntimeUpdate, LocalDB};
+use store::localdb::LocalDB;
 
-use crate::aggregates::graph_scan::{ChallengeSubStatus, VerifierChallengeStatus};
+use crate::aggregates::graph_scan::ChallengeSubStatus;
 use client::goat_chain::DisproveTxType;
 use store::{GraphStatus, GraphStatusTransitionOutcome};
 use tracing::warn;
@@ -52,9 +49,16 @@ pub(crate) async fn refresh_graph(
     .await?;
     match outcome {
         GraphStatusTransitionOutcome::Applied | GraphStatusTransitionOutcome::AlreadyCurrent => {
-            if let Some(challenge_txid) = scan.challenge_txid {
-                update_graph_challenge_txid_if_needed(local_db, graph_id, challenge_txid).await?;
-            }
+            let d = scan.disprove.filter(|d| d.disprove_type == DisproveTxType::Disprove);
+            local_db
+                .acquire()
+                .await?
+                .reconcile_graph_spends(
+                    graph_id,
+                    scan.challenge_txid,
+                    d.map(|d| d.challenge_finish_txid),
+                )
+                .await?;
         }
         GraphStatusTransitionOutcome::Rejected { current } => warn!(
             "ignore stale chain scan for graph {instance_id}:{graph_id}: candidate={}, current={current}",
@@ -96,10 +100,9 @@ impl GraphChainScan {
     }
 }
 
-fn initial_challenge_sub_status(watchtower_num: usize, verifier_num: usize) -> ChallengeSubStatus {
+fn initial_challenge_sub_status(watchtower_num: usize) -> ChallengeSubStatus {
     let mut sub_status = ChallengeSubStatus::default();
     sub_status.watchtower_challenge_status.resize(watchtower_num, false);
-    sub_status.verifier_challenge_status.resize(verifier_num, VerifierChallengeStatus::None);
     sub_status
 }
 
@@ -109,35 +112,6 @@ fn connector_a_outpoint(graph: &BitvmGcGraph) -> Result<OutPoint> {
         .connector_a_input()
         .map(|input| input.outpoint)
         .map_err(|e| anyhow!("failed to get connector-a input: {e}"))
-}
-
-fn connector_d_outpoint(graph: &BitvmGcGraph) -> Result<OutPoint> {
-    graph
-        .operator_assert
-        .connector_d_input()
-        .map(|input| input.outpoint)
-        .map_err(|e| anyhow!("failed to get connector-d input: {e}"))
-}
-
-async fn update_graph_challenge_txid_if_needed(
-    local_db: &LocalDB,
-    graph_id: Uuid,
-    challenge_txid: Txid,
-) -> Result<()> {
-    let mut storage_processor = local_db.acquire().await?;
-    let Some(graph) = storage_processor.find_graph(&graph_id).await? else {
-        warn!("graph: {graph_id} not found, skip updating challenge txid");
-        return Ok(());
-    };
-    if graph.challenge_txid.as_ref().map(|txid| txid.0) != Some(challenge_txid) {
-        storage_processor
-            .update_graph_runtime(
-                &GraphRuntimeUpdate::new(graph.instance_id, graph_id)
-                    .with_challenge_txid(challenge_txid.into()),
-            )
-            .await?;
-    }
-    Ok(())
 }
 
 /// Read the actual confirmed spender, including its broadcast-time outputs.
@@ -182,38 +156,25 @@ fn classify_connector_spend(
     tx: &Transaction,
     candidates: &[(DisproveTxType, usize, &Transaction)],
     takes: &[Txid],
-    connector_d: Option<(OutPoint, &Script, &Script)>,
+    connector_d: Option<OutPoint>,
 ) -> Result<Option<DetectedDisprove>> {
     let txid = tx.compute_txid();
     if takes.contains(&txid) {
         return Ok(None);
     }
-    let disprove_leaf_matches = if let Some((connector, pubin_script, disprove_script)) =
-        connector_d
-    {
-        let leaf = tx
-            .input
-            .iter()
-            .find(|input| input.previous_output == connector)
-            .and_then(|input| input.witness.taproot_leaf_script());
-        if leaf.is_some_and(|leaf| {
-            leaf.version == bitcoin::taproot::LeafVersion::TapScript && leaf.script == pubin_script
-        }) {
-            return Ok(Some(DetectedDisprove {
-                disprove_type: DisproveTxType::PubinDisprove,
-                index: 0,
-                challenge_finish_txid: txid,
-            }));
-        }
-        leaf.is_some_and(|leaf| {
-            leaf.version == bitcoin::taproot::LeafVersion::TapScript
-                && leaf.script == disprove_script
-        })
-    } else {
-        true
-    };
+    if let Some(d) = connector_d {
+        anyhow::ensure!(
+            is_disprove(tx, d),
+            "unrecognized Complete:D spend {txid}, settlement suspended"
+        );
+        return Ok(Some(DetectedDisprove {
+            disprove_type: DisproveTxType::Disprove,
+            index: 0,
+            challenge_finish_txid: txid,
+        }));
+    }
     for (kind, index, template) in candidates {
-        if disprove_leaf_matches && matches_presigned_inputs(tx, template) {
+        if matches_presigned_inputs(tx, template) {
             return Ok(Some(DetectedDisprove {
                 disprove_type: *kind,
                 index: *index,
@@ -221,9 +182,6 @@ fn classify_connector_spend(
             }));
         }
     }
-    // The guardian key path and Connector-D's operator timelock leaf let the
-    // operator spend these connectors with arbitrary transactions. Such a spend
-    // is not a disprove, and it must not stop the rest of the graph scan.
     warn!(
         event = "graph_scan",
         txid = %txid,
@@ -263,26 +221,9 @@ async fn detect_connector_d_disprove(
     btc_client: &BTCClient,
     graph: &BitvmGcGraph,
 ) -> Result<Option<DetectedDisprove>> {
-    let connector = connector_d_outpoint(graph)?;
-    let Some(tx) = confirmed_connector_spend(btc_client, connector).await? else {
-        return Ok(None);
-    };
-    let candidates: Vec<_> = graph
-        .disproves
-        .iter()
-        .enumerate()
-        .map(|(index, template)| (DisproveTxType::Disprove, index, template.tx()))
-        .collect();
-    let pubin_script =
-        graph.connector_d().generate_taproot_leaf_script(CONNECTOR_D_PUBIN_DISPROVE_LEAF_INDEX);
-    let disprove_script =
-        graph.connector_d().generate_taproot_leaf_script(CONNECTOR_D_N_OF_N_LEAF_INDEX);
-    classify_connector_spend(
-        &tx,
-        &candidates,
-        &[graph.take2.tx().compute_txid()],
-        Some((connector, &pubin_script, &disprove_script)),
-    )
+    let d = graph.publication.connector_d();
+    let Some(tx) = confirmed_connector_spend(btc_client, d).await? else { return Ok(None) };
+    classify_connector_spend(&tx, &[], &[graph.take2.tx().compute_txid()], Some(d))
 }
 
 async fn detect_watchtower_flow_disprove(
@@ -342,8 +283,7 @@ pub(crate) async fn scan_graph_chain_state(
 ) -> Result<GraphChainScan> {
     let graph_id = graph.parameters.graph_id;
     let watchtower_num = graph.parameters.watchtower_pubkeys.len();
-    let verifier_num = graph.verifier_asserts.len();
-    let mut sub_status = initial_challenge_sub_status(watchtower_num, verifier_num);
+    let mut sub_status = initial_challenge_sub_status(watchtower_num);
     // Derive the candidate from the graph and both chains, rather than using
     // the locally persisted status as the scan start. The stored status is a
     // projection and can be stale after a restart or missed listener event.
@@ -394,10 +334,37 @@ pub(crate) async fn scan_graph_chain_state(
         }
     }
 
-    let mut challenge_txid = None;
-    if current_status == GraphStatus::OperatorKickOff
-        && let Some(disprove) = detect_guardian_disprove(btc_client, graph).await?
-    {
+    let publication = &graph.publication;
+    let a = confirmed_connector_spend(btc_client, connector_a_outpoint(graph)?).await?;
+    let challenge_txid = a
+        .as_ref()
+        .filter(|tx| publication.funding_for_challenge(Some(tx)).is_ok())
+        .map(Transaction::compute_txid);
+    if a.as_ref().is_some_and(|tx| tx.compute_txid() == take1_txid) {
+        return Ok(GraphChainScan {
+            status: GraphStatus::OperatorTake1,
+            sub_status,
+            challenge_txid: None,
+            disprove: None,
+        });
+    }
+
+    // A reorg can remove Challenge while C and the entire publication remain confirmed.
+    let timeout = publication.timeout.unsigned().compute_txid();
+    let failure = if let Some(d) = detect_guardian_disprove(btc_client, graph).await? {
+        Some(d)
+    } else if tx_confirmed(btc_client, &timeout).await? {
+        Some(DetectedDisprove {
+            disprove_type: DisproveTxType::AssertTimeout,
+            index: 0,
+            challenge_finish_txid: timeout,
+        })
+    } else if let Some(d) = detect_connector_d_disprove(btc_client, graph).await? {
+        Some(d)
+    } else {
+        detect_watchtower_flow_disprove(btc_client, graph).await?
+    };
+    if let Some(disprove) = failure {
         sub_status.disprove_type = Some(disprove.disprove_type);
         sub_status.disprove_index = disprove.index as i32;
         return Ok(GraphChainScan {
@@ -407,55 +374,18 @@ pub(crate) async fn scan_graph_chain_state(
             disprove: Some(disprove),
         });
     }
-    if current_status == GraphStatus::OperatorKickOff {
-        let connector_a = connector_a_outpoint(graph)?;
-        if let Some(spent_txid) =
-            outpoint_spent_confirmed(btc_client, &connector_a.txid, connector_a.vout as u64).await?
-        {
-            if spent_txid != take1_txid {
-                current_status = GraphStatus::Challenge;
-                challenge_txid = Some(spent_txid);
-            } else {
-                return Ok(GraphChainScan {
-                    status: GraphStatus::OperatorTake1,
-                    sub_status,
-                    challenge_txid: None,
-                    disprove: None,
-                });
-            }
-        } else {
-            return Ok(GraphChainScan {
-                status: GraphStatus::OperatorKickOff,
-                sub_status,
-                challenge_txid: None,
-                disprove: None,
-            });
-        }
+    if tx_confirmed(btc_client, &take2_txid).await? {
+        return Ok(GraphChainScan {
+            status: GraphStatus::OperatorTake2,
+            sub_status,
+            challenge_txid,
+            disprove: None,
+        });
     }
-
-    if current_status == GraphStatus::Challenge {
-        if let Some(disprove) = detect_guardian_disprove(btc_client, graph).await? {
-            sub_status.disprove_type = Some(disprove.disprove_type);
-            sub_status.disprove_index = disprove.index as i32;
-            return Ok(GraphChainScan {
-                status: GraphStatus::Disprove,
-                sub_status,
-                challenge_txid,
-                disprove: Some(disprove),
-            });
-        }
-
-        if let Some(disprove) = detect_watchtower_flow_disprove(btc_client, graph).await? {
-            sub_status.disprove_type = Some(disprove.disprove_type);
-            sub_status.disprove_index = disprove.index as i32;
-            return Ok(GraphChainScan {
-                status: GraphStatus::Disprove,
-                sub_status,
-                challenge_txid,
-                disprove: Some(disprove),
-            });
-        }
-
+    sub_status.funding_confirmed =
+        tx_confirmed(btc_client, &publication.unsigned_funding().compute_txid()).await?;
+    if sub_status.funding_confirmed || challenge_txid.is_some() {
+        current_status = GraphStatus::Challenge;
         let watchtower_challenge_init_txid = graph.watchtower_challenge_init.tx().compute_txid();
         let watchtower_challenge_init_on_chain =
             tx_visible(btc_client, &watchtower_challenge_init_txid).await?;
@@ -479,73 +409,6 @@ pub(crate) async fn scan_graph_chain_state(
                 }
             }
         }
-        if !watchtower_challenge_init_on_chain {
-            return Ok(GraphChainScan {
-                status: current_status,
-                sub_status,
-                challenge_txid,
-                disprove: None,
-            });
-        }
-        let operator_assert_txid = graph.operator_assert.tx().compute_txid();
-        let operator_assert_on_chain = tx_visible(btc_client, &operator_assert_txid).await?;
-        if !operator_assert_on_chain {
-            return Ok(GraphChainScan {
-                status: current_status,
-                sub_status,
-                challenge_txid,
-                disprove: None,
-            });
-        }
-        // TBD: add GraphStatus::Assert
-    }
-
-    if current_status == GraphStatus::Challenge {
-        // TBD: add GraphStatus::Assert
-        for verifier_index in 0..verifier_num {
-            let verifier_assert_txid = graph.verifier_asserts[verifier_index].tx().compute_txid();
-            if tx_visible(btc_client, &verifier_assert_txid).await? {
-                sub_status.verifier_challenge_status[verifier_index] =
-                    if outpoint_spent_confirmed(btc_client, &verifier_assert_txid, 0)
-                        .await?
-                        .is_some()
-                    {
-                        VerifierChallengeStatus::ProverAnswered
-                    } else {
-                        VerifierChallengeStatus::VerifierAsserted
-                    };
-            }
-        }
-        if let Some(disprove) = detect_connector_d_disprove(btc_client, graph).await? {
-            if matches!(disprove.disprove_type, DisproveTxType::Disprove) {
-                let status = sub_status
-                    .verifier_challenge_status
-                    .get_mut(disprove.index)
-                    .ok_or_else(|| {
-                        anyhow!(
-                            "Disprove-X verifier index {} is outside graph branches",
-                            disprove.index
-                        )
-                    })?;
-                *status = VerifierChallengeStatus::Disproved;
-            }
-            sub_status.disprove_type = Some(disprove.disprove_type);
-            sub_status.disprove_index = disprove.index as i32;
-            return Ok(GraphChainScan {
-                status: GraphStatus::Disprove,
-                sub_status,
-                challenge_txid,
-                disprove: Some(disprove),
-            });
-        }
-        if tx_confirmed(btc_client, &take2_txid).await? {
-            return Ok(GraphChainScan {
-                status: GraphStatus::OperatorTake2,
-                sub_status,
-                challenge_txid,
-                disprove: None,
-            });
-        }
     }
 
     Ok(GraphChainScan { status: current_status, sub_status, challenge_txid, disprove: None })
@@ -554,7 +417,7 @@ pub(crate) async fn scan_graph_chain_state(
 #[cfg(test)]
 mod disprove_tests {
     use super::*;
-    use bitcoin::{Amount, ScriptBuf, TxIn, TxOut, Witness, hashes::Hash};
+    use bitcoin::{Amount, ScriptBuf, TxIn, TxOut, hashes::Hash};
 
     fn outpoint(tag: u8) -> OutPoint {
         OutPoint { txid: Txid::from_byte_array([tag; 32]), vout: u32::from(tag) }
@@ -575,10 +438,6 @@ mod disprove_tests {
             value: Amount::from_sat(330),
             script_pubkey: ScriptBuf::from_bytes(script.to_vec()),
         }
-    }
-    fn leaf_witness(script: &Script) -> Witness {
-        // Classification fixtures; script execution is the confirming Bitcoin node's responsibility.
-        Witness::from_slice(&[vec![1], script.as_bytes().to_vec(), vec![0xc0; 33]])
     }
     fn api_tx(tx: &Transaction, confirmed: bool) -> esplora_client::Tx {
         esplora_client::Tx {
@@ -649,62 +508,29 @@ mod disprove_tests {
     }
 
     #[test]
-    fn output_modified_disprove_x_keeps_verifier_index_and_requires_correct_d_leaf() {
+    fn both_evidence_paths_require_only_the_unique_time_based_d_input() {
         let d = outpoint(5);
-        let pubin = ScriptBuf::from_bytes(vec![0x51]);
-        let disprove = ScriptBuf::from_bytes(vec![0x52]);
-        let templates: Vec<_> = (10..13).map(|tag| template(&[outpoint(tag), d])).collect();
-        let candidates: Vec<_> =
-            templates.iter().enumerate().map(|(i, t)| (DisproveTxType::Disprove, i, t)).collect();
-        for (index, source) in templates.iter().enumerate() {
-            let mut tx = source.clone();
-            tx.output = vec![output(&[0x6a, 0x14]), output(&[0x51])];
-            tx.input[1].witness = leaf_witness(&disprove);
-            let result =
-                classify_connector_spend(&tx, &candidates, &[], Some((d, &pubin, &disprove)))
-                    .unwrap()
-                    .unwrap();
+        let mut tx = template(&[outpoint(1), d]);
+        for seq in [0x00400000, 0x00400012, 0x7fffffff] {
+            tx.input[1].sequence = bitcoin::Sequence(seq);
+            let result = classify_connector_spend(&tx, &[], &[], Some(d)).unwrap().unwrap();
             assert_eq!(result.disprove_type, DisproveTxType::Disprove);
-            assert_eq!(result.index, index);
             assert_eq!(result.challenge_finish_txid, tx.compute_txid());
-            tx.input[1].witness = Witness::default();
-            assert!(
-                classify_connector_spend(&tx, &candidates, &[], Some((d, &pubin, &disprove)))
-                    .unwrap()
-                    .is_none()
-            );
         }
-    }
-
-    #[test]
-    fn pubin_disprove_is_identified_by_its_leaf_including_annex_and_fee_inputs() {
-        let d = outpoint(5);
-        let pubin = ScriptBuf::from_bytes(vec![0x51]);
-        let disprove = ScriptBuf::from_bytes(vec![0x52]);
-        let candidate = template(&[outpoint(10), d]);
-        let candidates = [(DisproveTxType::Disprove, 0, &candidate)];
-        let mut tx = candidate.clone();
-        tx.input[1].witness = leaf_witness(&pubin);
-        tx.input[1].witness.push([0x50, 0x01]);
-        // Even if other inputs resemble a Disprove-X, the D leaf decides the path.
-        let result = classify_connector_spend(&tx, &candidates, &[], Some((d, &pubin, &disprove)))
-            .unwrap()
-            .unwrap();
-        assert_eq!(result.disprove_type, DisproveTxType::PubinDisprove);
-        tx.input.insert(0, TxIn { previous_output: outpoint(99), ..Default::default() });
-        assert_eq!(
-            classify_connector_spend(&tx, &candidates, &[], Some((d, &pubin, &disprove)))
-                .unwrap()
-                .unwrap()
-                .disprove_type,
-            DisproveTxType::PubinDisprove
-        );
-        tx.input[2].witness = leaf_witness(Script::from_bytes(&[0x53]));
+        tx.input[0].sequence = bitcoin::Sequence(0x00400000);
+        for seq in [1, 0x80400000] {
+            tx.input[1].sequence = bitcoin::Sequence(seq);
+            assert!(classify_connector_spend(&tx, &[], &[], Some(d)).is_err());
+        }
         assert!(
-            classify_connector_spend(&tx, &candidates, &[], Some((d, &pubin, &disprove)))
-                .unwrap()
-                .is_none()
+            classify_connector_spend(&tx, &[], &[tx.compute_txid()], Some(d)).unwrap().is_none()
         );
+        tx.input[1].sequence = bitcoin::Sequence(0x00400000);
+        tx.version = bitcoin::transaction::Version::ONE;
+        assert!(!is_disprove(&tx, d));
+        tx.version = bitcoin::transaction::Version::TWO;
+        tx.input[0].previous_output = d;
+        assert!(!is_disprove(&tx, d));
     }
 
     #[test]

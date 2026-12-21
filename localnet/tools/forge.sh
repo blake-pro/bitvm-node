@@ -9,8 +9,11 @@ source "$(cd "$(dirname "$0")/.." && pwd)/scripts/localnet.env"
 mkdir -p "$LOCALNET_DATA/forge/home"
 env_args=(); for v in ETH_GAS_PRICE ETH_PRIORITY_GAS_PRICE PRIVATE_KEY BITCOINSPV_ADDR STAKE_TOKEN_ADDR COMMITTEE_0 COMMITTEE_1 COMMITTEE_2 COMMITTEE_3 WATCHTOWER_0 WATCHTOWER_1; do
   [[ -n "${!v:-}" ]] && env_args+=(-e "$v=${!v}"); done
-exec docker run --rm --network host -u "$LOCALNET_UID:$LOCALNET_GID" \
-  -v "$LOCALNET_ROOT:/work:ro" -v "$LOCALNET_DATA/forge:/forge" -w /work \
+sources=$(mktemp -d "$LOCALNET_DATA/forge/stark.XXXXXXXX")
+trap 'rm -rf "$sources"' EXIT
+"$LOCALNET_ROOT/contracts-local/prepare-stark.sh" "$sources"
+docker run --rm --network host -u "$LOCALNET_UID:$LOCALNET_GID" \
+  -v "$LOCALNET_ROOT:/work:ro" -v "$sources/src:/work/contracts/src:ro" -v "$LOCALNET_DATA/forge:/forge" -w /work \
   -e HOME=/forge/home -e FOUNDRY_CONFIG=/work/contracts-local/foundry.toml -e FOUNDRY_OUT=/forge/out -e FOUNDRY_CACHE_PATH=/forge/cache -e FOUNDRY_BROADCAST=/forge/broadcast \
   -e FOUNDRY_DISABLE_NIGHTLY_WARNING=1 "${env_args[@]}" \
   --entrypoint forge "$FOUNDRY_IMAGE" "$1" --root /work "${@:2}"

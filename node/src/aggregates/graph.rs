@@ -67,11 +67,7 @@ pub const JOB_PHASE: &str = "graph";
 
 pub const JOB_OPERATOR_INIT: &str = "operator_init_graph";
 pub const JOB_VERIFIER_SETUP: &str = "verifier_setup";
-pub const JOB_INGEST_GEN_CIRCUITS: &str = "ingest_gen_circuits";
-pub const JOB_FREEZE_CANDIDATES: &str = "freeze_candidates";
-pub const JOB_VERIFIER_SOLDER: &str = "verifier_solder";
-pub const JOB_INGEST_SOLDERING_PROOF: &str = "ingest_soldering_proof";
-pub const JOB_SEAL_PROOFS: &str = "seal_proofs";
+pub const JOB_INGEST_VERIFIER_READY: &str = "ingest_verifier_ready";
 pub const JOB_BUILD_GRAPH: &str = "build_graph";
 pub const JOB_VERIFIER_VALIDATE_GRAPH: &str = "verifier_validate_graph";
 pub const JOB_COMMITTEE_INGEST_GRAPH: &str = "committee_ingest_graph";
@@ -92,11 +88,7 @@ pub const JOB_FETCH_GRAPH: &str = "fetch_graph";
 pub const ALL_JOBS: &[&str] = &[
     JOB_OPERATOR_INIT,
     JOB_VERIFIER_SETUP,
-    JOB_INGEST_GEN_CIRCUITS,
-    JOB_FREEZE_CANDIDATES,
-    JOB_VERIFIER_SOLDER,
-    JOB_INGEST_SOLDERING_PROOF,
-    JOB_SEAL_PROOFS,
+    JOB_INGEST_VERIFIER_READY,
     JOB_BUILD_GRAPH,
     JOB_VERIFIER_VALIDATE_GRAPH,
     JOB_COMMITTEE_INGEST_GRAPH,
@@ -122,8 +114,6 @@ pub fn job_pool(action: &str) -> JobPool {
     }
     match action {
         JOB_VERIFIER_SETUP
-        | JOB_VERIFIER_SOLDER
-        | JOB_INGEST_SOLDERING_PROOF
         | JOB_BUILD_GRAPH
         | JOB_VERIFIER_VALIDATE_GRAPH
         | JOB_COMMITTEE_INGEST_GRAPH
@@ -292,9 +282,7 @@ pub fn route_action(kind: &str, actor: &Actor) -> Option<&'static str> {
     use Actor::{Committee, Operator, Verifier};
     Some(match (kind, actor) {
         ("InitGraph", Verifier) => JOB_VERIFIER_SETUP,
-        ("GenCircuits", Operator) => JOB_INGEST_GEN_CIRCUITS,
-        ("CutCircuits", Verifier) => JOB_VERIFIER_SOLDER,
-        ("SolderingProofReady", Operator) => JOB_INGEST_SOLDERING_PROOF,
+        ("VerifierReady", Operator) => JOB_INGEST_VERIFIER_READY,
         ("CreateGraph", Verifier) => JOB_VERIFIER_VALIDATE_GRAPH,
         ("CreateGraph", Committee) => JOB_COMMITTEE_INGEST_GRAPH,
         ("VerifierGraphParamsEndorsement", Committee) => JOB_INGEST_VERIFIER_ENDORSEMENT,
@@ -314,10 +302,7 @@ pub fn engine_handles(kind: &str, actor: &Actor) -> bool {
 
 /// Heavy messages are ACKed once durably recorded.
 pub fn ack_required(kind: &str) -> bool {
-    matches!(
-        kind,
-        "GenCircuits" | "CutCircuits" | "SolderingProofReady" | "CreateGraph" | "GraphFinalize"
-    )
+    matches!(kind, "VerifierReady" | "CreateGraph" | "GraphFinalize")
 }
 
 pub fn operator_start_event(
@@ -704,14 +689,13 @@ impl GraphAggregate {
                     return Ok(outcome);
                 }
             }
-            "GenCircuits" | "SolderingProofReady" => {
+            "VerifierReady" => {
                 let pending = ctx.storage.find_pending_graph_init_by_graph_id(&graph_id).await?;
                 if pending.is_none_or(|pending| pending.instance_id != inbound.instance_id) {
                     debug!(event = "graph_apply", graph_id = %graph_id, kind, "no pending setup session; message ignored");
                     return Ok(ApplyOutcome::Applied);
                 }
             }
-            "CutCircuits" => {}
             "CreateGraph" => {
                 if self.actor == Actor::Committee
                     && let (Some(operator_pubkey), Some(graph_nonce)) =
@@ -1375,7 +1359,10 @@ mod tests {
     fn routes_follow_the_role_table() {
         assert_eq!(route_action("InitGraph", &Actor::Verifier), Some(JOB_VERIFIER_SETUP));
         assert_eq!(route_action("InitGraph", &Actor::Committee), None);
-        assert_eq!(route_action("GenCircuits", &Actor::Operator), Some(JOB_INGEST_GEN_CIRCUITS));
+        assert_eq!(
+            route_action("VerifierReady", &Actor::Operator),
+            Some(JOB_INGEST_VERIFIER_READY)
+        );
         assert_eq!(
             route_action("CreateGraph", &Actor::Verifier),
             Some(JOB_VERIFIER_VALIDATE_GRAPH)
@@ -1390,9 +1377,7 @@ mod tests {
         assert_eq!(route_action("EndorseGraph", &Actor::Committee), None);
         assert_eq!(route_action("GraphFinalize", &Actor::Watchtower), Some(JOB_INGEST_FINALIZED));
         assert_eq!(route_action("PeginConfirmNonce", &Actor::Committee), None);
-        for kind in
-            ["GenCircuits", "CutCircuits", "SolderingProofReady", "CreateGraph", "GraphFinalize"]
-        {
+        for kind in ["VerifierReady", "CreateGraph", "GraphFinalize"] {
             assert!(ack_required(kind), "{kind}");
         }
         assert!(!ack_required("NonceGeneration") && !ack_required("InitGraph"));
@@ -1439,7 +1424,7 @@ mod tests {
             payload: vec![1, 2, 3],
             ack_set: Some(BTreeMap::from([("p".to_string(), "d".to_string())])),
         })
-        .then(JOB_FREEZE_CANDIDATES, vec![7], Some(15));
+        .then(JOB_BUILD_GRAPH, vec![7], Some(15));
         plan.state.graph_nonce = Some(2);
         let decoded = GraphPlan::decode(&plan.encode().unwrap()).unwrap();
         assert_eq!(decoded, plan);
@@ -1450,8 +1435,8 @@ mod tests {
         assert_eq!(GraphState::load(Some(&json)), state);
         assert_eq!(GraphState::load(Some("garbage")), GraphState::default());
         assert_eq!(
-            outbox_id(Uuid::nil(), "CutCircuits", Some("k")),
-            format!("graph:{}:CutCircuits:k", Uuid::nil())
+            outbox_id(Uuid::nil(), "CreateGraph", Some("k")),
+            format!("graph:{}:CreateGraph:k", Uuid::nil())
         );
         assert_eq!(slot_ref("op", 3), "slot:op:3");
     }

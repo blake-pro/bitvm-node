@@ -15,8 +15,8 @@ use client::goat_chain::DisproveTxType;
 use engine::{ApplyContext, ApplyOutcome, EventSource, JobPool, JobSpec, NewEvent, WaitingFor};
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
+use store::InstanceBridgeInStatus;
 use store::{Graph, GraphStatus, GraphStatusSource, GraphStatusTransitionOutcome};
-use store::{InstanceBridgeInStatus, localdb::GraphRuntimeUpdate};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
@@ -47,8 +47,8 @@ pub const JOB_CHALLENGE_NACK: &str = "challenge_nack";
 pub const JOB_COMMIT_PUBIN: &str = "commit_pubin";
 pub const JOB_COMMIT_TIMEOUT: &str = "commit_timeout";
 pub const JOB_PROVER_ASSERT: &str = "prover_assert";
-pub const JOB_VERIFIER_ASSERT: &str = "verifier_assert";
-pub const JOB_WRONGLY_CHALLENGED: &str = "wrongly_challenged";
+
+pub const JOB_ASSERT_TIMEOUT: &str = "assert_timeout";
 pub const JOB_DISPROVE: &str = "disprove";
 pub const JOB_FINISH_DISPROVED: &str = "finish_disproved";
 pub const JOB_TAKE1: &str = "take1";
@@ -71,8 +71,7 @@ pub const PEGOUT_JOBS: &[&str] = &[
     JOB_COMMIT_PUBIN,
     JOB_COMMIT_TIMEOUT,
     JOB_PROVER_ASSERT,
-    JOB_VERIFIER_ASSERT,
-    JOB_WRONGLY_CHALLENGED,
+    JOB_ASSERT_TIMEOUT,
     JOB_DISPROVE,
     JOB_FINISH_DISPROVED,
     JOB_TAKE1,
@@ -86,11 +85,9 @@ pub const PEGOUT_JOBS: &[&str] = &[
 /// timelock. The rest broadcasts or calls Goat.
 pub fn pegout_job_pool(action: &str) -> JobPool {
     match action {
-        JOB_WATCHTOWER_CHALLENGE
-        | JOB_COMMIT_PUBIN
-        | JOB_PROVER_ASSERT
-        | JOB_VERIFIER_ASSERT
-        | JOB_WRONGLY_CHALLENGED => JobPool::Pegout,
+        JOB_WATCHTOWER_CHALLENGE | JOB_COMMIT_PUBIN | JOB_PROVER_ASSERT | JOB_DISPROVE => {
+            JobPool::Pegout
+        }
         _ => JobPool::Network,
     }
 }
@@ -138,14 +135,7 @@ pub enum PegoutSignal {
     AssertSent {
         assert_txid: Txid,
     },
-    ChallengeAssertSent {
-        challenge_assert_txid: Txid,
-        verifier_index: usize,
-    },
-    WronglyChallengeTimeout {
-        challenge_assert_txid: Txid,
-        verifier_index: usize,
-    },
+    AssertTimeoutReady,
     DisproveSent {
         disprove_type: DisproveTxType,
         index: usize,
@@ -271,9 +261,8 @@ pub fn route_signal(
         (OperatorCommitPubinReady, Operator) if own => JOB_COMMIT_PUBIN,
         (OperatorCommitPubinTimeout, Verifier) => JOB_COMMIT_TIMEOUT,
         (AssertReady, Operator) if own => JOB_PROVER_ASSERT,
-        (AssertSent { .. }, Verifier) => JOB_VERIFIER_ASSERT,
-        (ChallengeAssertSent { .. }, Operator) if own => JOB_WRONGLY_CHALLENGED,
-        (WronglyChallengeTimeout { .. }, Verifier) => JOB_DISPROVE,
+        (AssertTimeoutReady, Verifier) => JOB_ASSERT_TIMEOUT,
+        (AssertSent { .. }, Verifier) => JOB_DISPROVE,
         (DisproveSent { .. }, Committee) if relayer => JOB_FINISH_DISPROVED,
         (Take1Ready, Operator) if own => JOB_TAKE1,
         (Take1Sent, Committee) if relayer => JOB_FINISH_HAPPY,
@@ -565,32 +554,42 @@ impl GraphAggregate {
         let Some(row) = row else {
             return Ok(ApplyOutcome::Applied);
         };
+        if row.status != scan.status_at_scan {
+            return Ok(ApplyOutcome::Applied);
+        }
         let failed = super::common::instance_failed(ctx, row.instance_id).await?;
         if let Some(target) = decide_status(&scan, failed) {
+            let source = if GraphStatus::from_str(&row.status).is_ok_and(|current| {
+                target.allowed_transition_from(GraphStatusSource::BitcoinReorg).contains(&current)
+            }) {
+                GraphStatusSource::BitcoinReorg
+            } else {
+                GraphStatusSource::ChainReconcile
+            };
             let outcome = ctx
                 .storage
                 .transition_graph_status(
                     row.instance_id,
                     graph_id,
                     target,
-                    GraphStatusSource::ChainReconcile,
+                    source,
                     scan.sub_status.clone(),
                 )
                 .await?;
             if let GraphStatusTransitionOutcome::Rejected { current } = outcome {
                 debug!(event = "graph_scan", graph_id = %graph_id, target = %target, current = %current, "stale chain stage ignored");
+                return Ok(ApplyOutcome::Applied);
             }
         }
-        if let Some(challenge_txid) = scan.challenge_txid
-            && row.challenge_txid.as_ref().map(|txid| txid.0) != Some(challenge_txid)
-        {
-            ctx.storage
-                .update_graph_runtime(
-                    &GraphRuntimeUpdate::new(row.instance_id, graph_id)
-                        .with_challenge_txid(challenge_txid.into()),
-                )
-                .await?;
-        }
+        let disprove = scan.signals.iter().find_map(|s| match s {
+            PegoutSignal::DisproveSent {
+                disprove_type: DisproveTxType::Disprove,
+                challenge_finish_txid,
+                ..
+            } => Some(*challenge_finish_txid),
+            _ => None,
+        });
+        ctx.storage.reconcile_graph_spends(graph_id, scan.challenge_txid, disprove).await?;
         if let Some(Unusable::PrekickoffInputSpent { outpoint, spent_by }) = &scan.unusable {
             report_dead(state, row, outpoint, spent_by);
         }
@@ -707,7 +706,7 @@ mod tests {
         assert_eq!(route_signal(&KickoffSent, &Committee, true, false), Some(JOB_PROCEED_WITHDRAW));
         assert_eq!(route_signal(&KickoffSent, &Watchtower, false, false), None);
         let assert = AssertSent { assert_txid: Txid::from_str(&"22".repeat(32)).unwrap() };
-        assert_eq!(route_signal(&assert, &Verifier, false, false), Some(JOB_VERIFIER_ASSERT));
+        assert_eq!(route_signal(&assert, &Verifier, false, false), Some(JOB_DISPROVE));
         assert_eq!(
             route_signal(&assert, &Watchtower, false, false),
             Some(JOB_WATCHTOWER_PROOF_TIMEOUT)
@@ -730,12 +729,11 @@ mod tests {
     #[test]
     fn computing_pegout_jobs_have_their_own_pool() {
         use super::super::graph::{JOB_BUILD_GRAPH, job_pool};
-        for action in
-            [JOB_WATCHTOWER_CHALLENGE, JOB_COMMIT_PUBIN, JOB_PROVER_ASSERT, JOB_VERIFIER_ASSERT]
+        for action in [JOB_WATCHTOWER_CHALLENGE, JOB_COMMIT_PUBIN, JOB_PROVER_ASSERT, JOB_DISPROVE]
         {
             assert_eq!(job_pool(action), JobPool::Pegout, "{action}");
         }
-        assert_eq!(job_pool(JOB_WRONGLY_CHALLENGED), JobPool::Pegout);
+        assert_eq!(job_pool(JOB_ASSERT_TIMEOUT), JobPool::Network);
         assert_eq!(job_pool(JOB_TAKE1), JobPool::Network);
         assert_eq!(job_pool(JOB_BUILD_GRAPH), JobPool::Cpu);
     }

@@ -19,7 +19,6 @@ use crate::rpc_service::cors_config::CorsConfig;
 #[cfg(feature = "rpc-debug-endpoints")]
 use crate::rpc_service::handler::{
     clear_engine_poison, get_debug_engine, get_debug_status, send_challenge,
-    send_verifier_challenge,
 };
 use crate::rpc_service::handler::{
     get_chain_proof_desc, get_graph, get_graph_neighbor_ids, get_graph_tx, get_graph_txn,
@@ -187,7 +186,6 @@ pub(crate) fn build_business_router(app_state: Arc<AppState>) -> anyhow::Result<
     #[cfg(feature = "rpc-debug-endpoints")]
     let signed_routes = signed_routes
         .route(routes::v1::GRAPHS_SEND_CHALLENGE, post(send_challenge))
-        .route(routes::v1::GRAPHS_SEND_VERIFIER_CHALLENGE, post(send_verifier_challenge))
         .route(routes::v1::DEBUG_ENGINE_CLEAR_POISON, post(clear_engine_poison));
 
     let signed_routes = signed_routes

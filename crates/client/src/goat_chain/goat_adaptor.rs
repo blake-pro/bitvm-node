@@ -65,7 +65,7 @@ sol!(
             Disprove,
             QuickChallenge,
             ChallengeIncompleteKickoff,
-            PubinDisprove,
+            AssertTimeout,
             OperatorChallengeNack,
             OperatorCommitTimeout
         }
@@ -125,8 +125,11 @@ sol!(
             bytes32 take1Txid;
             bytes32 take2Txid;
             bytes32 watchtowerChallengeInitTxid;
-            bytes32 proverAssertTxid;
-            bytes32[] verifierAssertTxids;
+            bytes32 assertFundingTxid;
+            bytes32 assertCompleteTxid;
+            uint32 connectorDVout;
+            bytes32 connectorDKey;
+            bytes32 assertTimeoutTxid;
             bytes32[] watchtowerChallengeTimeoutTxids;
             bytes32[] operatorChallengeNackTxids;
             bytes32 operatorCommitTimeoutTxid;
@@ -181,6 +184,7 @@ sol!(
         function proceedWithdraw(bytes16 graphId, BitcoinTx calldata rawKickoffTx, BitcoinTxProof calldata kickoffProof) external;
         function finishWithdrawHappyPath(bytes16 graphId, BitcoinTx calldata rawTake1Tx, BitcoinTxProof calldata take1Proof) external;
         function finishWithdrawUnhappyPath(bytes16 graphId, BitcoinTx calldata rawTake2Tx, BitcoinTxProof calldata take2Proof) external;
+        event WithdrawDisproved(bytes16 indexed instanceId, bytes16 indexed graphId, DisproveTxType disproveTxType, uint256 txnIndex, bytes32 challengeStartTxid, bytes32 challengeFinishTxid, address challengerAddress, address disproverAddress, uint256 challengerRewardAmount, uint256 disproverRewardAmount);
         function finishWithdrawDisproved(bytes16 graphId, DisproveTxType disproveTxType, uint256 txnIndex, BitcoinTx calldata rawChallengeStartTx, BitcoinTxProof calldata challengeStartTxProof, BitcoinTx calldata rawChallengeFinishTx, BitcoinTxProof calldata challengeFinishTxProof ) external;
         function getCommitteePubkeys(bytes16 instanceId) public view returns (bytes[] memory committeePubkeys);
         function getCommitteeAddresses(bytes16 instanceId) public view returns (address[] memory committeeAddresses);
@@ -819,7 +823,7 @@ impl From<DisproveTxType> for IGateway::DisproveTxType {
             DisproveTxType::ChallengeIncompleteKickoff => {
                 IGateway::DisproveTxType::ChallengeIncompleteKickoff
             }
-            DisproveTxType::PubinDisprove => IGateway::DisproveTxType::PubinDisprove,
+            DisproveTxType::AssertTimeout => IGateway::DisproveTxType::AssertTimeout,
             DisproveTxType::OperatorChallengeNack => {
                 IGateway::DisproveTxType::OperatorChallengeNack
             }
@@ -923,12 +927,11 @@ impl From<GraphData> for IGateway::GraphData {
             watchtowerChallengeInitTxid: FixedBytes::from_slice(
                 &value.watchtower_challenge_init_txid,
             ),
-            proverAssertTxid: FixedBytes::from_slice(&value.prover_assert_txid),
-            verifierAssertTxids: value
-                .verifier_assert_txids
-                .into_iter()
-                .map(|txid| FixedBytes::from_slice(&txid))
-                .collect::<Vec<_>>(),
+            assertFundingTxid: value.assert_funding_txid.into(),
+            assertCompleteTxid: value.assert_complete_txid.into(),
+            connectorDVout: value.connector_d_vout,
+            connectorDKey: value.connector_d_key.into(),
+            assertTimeoutTxid: value.assert_timeout_txid.into(),
             watchtowerChallengeTimeoutTxids: value
                 .watchtower_challenge_timeout_txids
                 .into_iter()
@@ -954,12 +957,11 @@ impl From<IGateway::GraphData> for GraphData {
             take1_txid: value.take1Txid.0,
             take2_txid: value.take2Txid.0,
             watchtower_challenge_init_txid: value.watchtowerChallengeInitTxid.0,
-            prover_assert_txid: value.proverAssertTxid.0,
-            verifier_assert_txids: value
-                .verifierAssertTxids
-                .into_iter()
-                .map(|txid| txid.into())
-                .collect(),
+            assert_funding_txid: value.assertFundingTxid.0,
+            assert_complete_txid: value.assertCompleteTxid.0,
+            connector_d_vout: value.connectorDVout,
+            connector_d_key: value.connectorDKey.0,
+            assert_timeout_txid: value.assertTimeoutTxid.0,
             watchtower_challenge_timeout_txids: value
                 .watchtowerChallengeTimeoutTxids
                 .into_iter()
@@ -1829,6 +1831,41 @@ mod digest_tests {
         0xff,
     ];
 
+    #[test]
+    fn withdrawal_event_ordinals_match_gateway() {
+        use DisproveTxType::*;
+        use alloy::sol_types::SolEvent;
+        for (ordinal, kind) in [
+            Disprove,
+            QuickChallenge,
+            ChallengeIncompleteKickoff,
+            AssertTimeout,
+            OperatorChallengeNack,
+            OperatorCommitTimeout,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let event = IGateway::WithdrawDisproved {
+                instanceId: Default::default(),
+                graphId: Default::default(),
+                disproveTxType: kind.into(),
+                txnIndex: U256::ZERO,
+                challengeStartTxid: Default::default(),
+                challengeFinishTxid: word(9).into(),
+                challengerAddress: Default::default(),
+                disproverAddress: Default::default(),
+                challengerRewardAmount: U256::ZERO,
+                disproverRewardAmount: U256::ZERO,
+            };
+            let data = event.encode_log_data();
+            assert_eq!(data.data[31], ordinal as u8);
+            let decoded = IGateway::WithdrawDisproved::decode_log_data(&data).unwrap();
+            assert_eq!(decoded.disproveTxType as i64, kind as i64);
+            assert_eq!(decoded.challengeFinishTxid.0, word(9));
+        }
+    }
+
     fn word(value: u8) -> [u8; 32] {
         let mut word = [0; 32];
         word[31] = value;
@@ -1852,15 +1889,18 @@ mod digest_tests {
             take1_txid: word(4),
             take2_txid: word(5),
             watchtower_challenge_init_txid: word(6),
-            prover_assert_txid: word(7),
-            verifier_assert_txids: vec![word(0xd1), word(0xd2)],
+            assert_funding_txid: word(7),
+            assert_complete_txid: word(8),
+            connector_d_vout: 0,
+            connector_d_key: word(209),
+            assert_timeout_txid: word(210),
             watchtower_challenge_timeout_txids: vec![word(0xe1)],
             operator_challenge_nack_txids: vec![],
             operator_commit_timeout_txid: word(9),
         };
         assert_eq!(
             hex::encode(post_graph_digest(gateway, &INSTANCE_ID, &graph_id, graph_data)),
-            "e9115e8303ab1480367c771bff96b27cd8753f6e80bcbc515b750494d3aca0e0"
+            "5cf07b34af0b46737b9ced675c4c9d3f6add8681ad2c5d94c25509fc9109b3d8"
         );
     }
 }

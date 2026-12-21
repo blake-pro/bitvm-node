@@ -8,37 +8,28 @@ use super::graph::{GraphPlan, graph_pulled_event, slot_ref};
 use super::graph_fetch::fetch_and_store_graph;
 use super::graph_jobs::Step;
 use super::graph_pegout::{
-    JOB_CHALLENGE_ACK, JOB_CHALLENGE_KICKOFF, JOB_CHALLENGE_NACK, JOB_COMMIT_PUBIN,
-    JOB_COMMIT_TIMEOUT, JOB_DISPROVE, JOB_ENFORCE_PREVIOUS_SLOT, JOB_FINISH_DISPROVED,
-    JOB_FINISH_HAPPY, JOB_FINISH_UNHAPPY, JOB_KICKOFF, JOB_PROCEED_WITHDRAW, JOB_PROVER_ASSERT,
-    JOB_SETTLE_PREDECESSORS, JOB_TAKE1, JOB_TAKE2, JOB_VERIFIER_ASSERT, JOB_WATCHTOWER_CHALLENGE,
+    JOB_ASSERT_TIMEOUT, JOB_CHALLENGE_ACK, JOB_CHALLENGE_KICKOFF, JOB_CHALLENGE_NACK,
+    JOB_COMMIT_PUBIN, JOB_COMMIT_TIMEOUT, JOB_DISPROVE, JOB_ENFORCE_PREVIOUS_SLOT,
+    JOB_FINISH_DISPROVED, JOB_FINISH_HAPPY, JOB_FINISH_UNHAPPY, JOB_KICKOFF, JOB_PROCEED_WITHDRAW,
+    JOB_PROVER_ASSERT, JOB_SETTLE_PREDECESSORS, JOB_TAKE1, JOB_TAKE2, JOB_WATCHTOWER_CHALLENGE,
     JOB_WATCHTOWER_CHALLENGE_INIT, JOB_WATCHTOWER_PROOF_TIMEOUT, JOB_WATCHTOWER_TIMEOUT,
-    JOB_WRONGLY_CHALLENGED, KickoffConnectorSpend, KickoffParams, LocalSlot, PegoutSignal,
-    SlotFacts, SlotVerdict, decide_slot,
+    KickoffConnectorSpend, KickoffParams, LocalSlot, PegoutSignal, SlotFacts, SlotVerdict,
+    decide_slot,
 };
 use super::graph_scan::{connector_zero_taken, prekickoff_input_spent};
-use super::graph_setup::{
-    build_babe_prover_state, decode_soldering_proof_payload, find_verifier_index_by_pubkey,
-    selected_candidate_for_graph_index, validate_verifier_slot,
-};
 use super::instance::{PeginDeadlines, TxFact};
 use super::jobs::{JobDeps, Plan, local_operator};
 use crate::engine_bridge::submit_event;
-use crate::env::{get_bitvm_key, get_soldering_proof_payload_store_path};
+use crate::env::{get_bitvm_key, get_network};
+use crate::gc_artifact_store::StarkRuntime;
 use crate::metrics_service::node_metrics_state;
-use crate::soldering_payload_store::{
-    read_soldering_proof_store_payload, soldering_proof_payload_store_path,
-};
 use crate::utils::*;
 use anyhow::{Context, Result, anyhow, bail};
-use ark_serialize::CanonicalSerialize;
+use bitvm_lib::stark_gc::publication::Evidence;
+use goat::connectors::base::TaprootConnector;
+use std::collections::{HashMap, HashSet};
+
 use bitcoin::{Amount, PublicKey, Txid};
-use bitvm_lib::babe_adapter::{
-    BabeChallengeAssertWitness, ChallengeAssertWitnessRaw, TxAssertWitness, WOTS_SIG_COUNT,
-    assert_wots_message, build_assert_witness, build_real_challenge_assert_witness,
-    check_own_assert_proof, expand_compact_soldering_proof_payload,
-    recover_operator_proof_from_assert_witness, recover_real_wrongly_challenged_witness,
-};
 use bitvm_lib::keys::{VerifierMasterKey, WatchtowerMasterKey};
 use bitvm_lib::operator::*;
 use bitvm_lib::types::BitvmGcGraph;
@@ -112,19 +103,30 @@ async fn settlement_step(
         (JOB_COMMIT_PUBIN, _) => commit_pubin(deps, &graph).await,
         (JOB_COMMIT_TIMEOUT, _) => commit_timeout(deps, row, &graph).await,
         (JOB_PROVER_ASSERT, _) => prover_assert(deps, graph).await,
-        (JOB_VERIFIER_ASSERT, AssertSent { assert_txid }) => {
-            verifier_assert(deps, &graph, assert_txid).await
-        }
-        (JOB_WRONGLY_CHALLENGED, ChallengeAssertSent { challenge_assert_txid, verifier_index }) => {
-            wrongly_challenged(deps, &graph, challenge_assert_txid, verifier_index).await
-        }
-        (JOB_DISPROVE, WronglyChallengeTimeout { challenge_assert_txid, verifier_index }) => {
-            disprove(deps, &graph, challenge_assert_txid, verifier_index).await
-        }
+        (JOB_ASSERT_TIMEOUT, AssertTimeoutReady) => assert_timeout(deps, &graph).await,
+        (JOB_DISPROVE, AssertSent { assert_txid }) => disprove(deps, &graph, assert_txid).await,
         (
             JOB_FINISH_DISPROVED,
             DisproveSent { disprove_type, index, challenge_finish_txid, .. },
         ) => {
+            if matches!(disprove_type, DisproveTxType::Disprove | DisproveTxType::AssertTimeout) {
+                let tx = graph.publication.timeout.unsigned();
+                let output = if disprove_type == DisproveTxType::Disprove {
+                    graph.publication.connector_d()
+                } else {
+                    anyhow::ensure!(
+                        tx.compute_txid() == challenge_finish_txid,
+                        "wrong AssertTimeout"
+                    );
+                    tx.input[0].previous_output
+                };
+                if outpoint_spent_confirmed(&deps.btc_client, &output.txid, output.vout.into())
+                    .await?
+                    != Some(challenge_finish_txid)
+                {
+                    return Step::ignore("disconnected challenge finish");
+                }
+            }
             finish_disproved(
                 deps,
                 graph.parameters.graph_id,
@@ -774,304 +776,125 @@ async fn commit_timeout(deps: &JobDeps, row: &Graph, graph: &BitvmGcGraph) -> Re
     broadcast_pending(deps, &format!("Operator-Commit-Timeout {timeout_txid}"))
 }
 
-/// Challenge an invalid Prover-Assert immediately; only a valid proof needs
-/// commit-pubin evidence to decide whether Pubin-Disprove is required.
-async fn verifier_assert(deps: &JobDeps, graph: &BitvmGcGraph, assert_txid: Txid) -> Result<Step> {
+async fn assert_timeout(deps: &JobDeps, graph: &BitvmGcGraph) -> Result<Step> {
     let btc = &deps.btc_client;
-    let graph_id = graph.parameters.graph_id;
-    let Some(assert_tx) = btc.get_tx(&assert_txid).await? else {
-        return after_blocks(deps, format!("assert tx {assert_txid} is not available"), 1);
+    let timeout = &graph.publication.timeout;
+    let gate = timeout.unsigned().input[0].previous_output;
+    let status = btc.get_tx_status(&gate.txid).await?;
+    let Some(height) = status.block_height.filter(|_| status.confirmed) else {
+        return after_blocks(deps, "Funding not confirmed", 1);
     };
-    let verifier_pubkey = local_verifier_pubkey()?;
-    let Some(verifier_index) =
-        find_verifier_index_by_pubkey(&graph.parameters.gc_data, &verifier_pubkey)?
-    else {
-        return Step::ignore("local verifier has no graph slot");
-    };
-    validate_verifier_slot(graph, verifier_index)?;
-    // Connector-D of the assert goes to Take-2 or a Pubin-Disprove, this
-    // verifier's connector to its ChallengeAssert: either on chain (ours
-    // included) ends the job, either in the mempool is looked at again, before
-    // the proof work below is repeated.
-    let verifier_num = graph.parameters.gc_data.len();
-    for (vout, what) in [
-        (output_topology::operator_assert::connector_d(verifier_num) as u64, "assert connector-D"),
-        (
-            output_topology::operator_assert::verifier_connector(verifier_index) as u64,
-            "verifier connector",
-        ),
-    ] {
-        if let Some(step) = settled_by(deps, &spend_of(btc, &assert_txid, vout).await?, what) {
-            return step;
-        }
-    }
-
-    let assert_txin = assert_tx
-        .input
-        .first()
-        .ok_or_else(|| anyhow!("operator assert transaction has no input"))?;
-    let assert_witness = extract_operator_assert_witness_for_challenge(graph, assert_txin)
-        .map_err(|e| anyhow!("failed to extract operator assert witness: {e}"))?;
-    let vk = crate::vk::get_vk().await.context("load Groth16 verifying key for operator assert")?;
-    let static_input = derive_operator_static_input()?;
-    if !bitvm_lib::babe_adapter::verify_operator_assert_proof(&assert_witness, &vk, static_input) {
-        return challenge_invalid_assert(deps, graph, &assert_tx).await;
-    }
-
-    // A valid proof may only be accepted once its pubin agrees with the commit.
-    // Invalid proofs above never wait for Connector-E or ACK evidence.
-    let connector_e = graph
-        .watchtower_challenge_init
-        .connector_e_input()
-        .map_err(|error| anyhow!("failed to resolve connector-E input: {error}"))?
-        .outpoint;
-    let Some(connector_e_spent) =
-        outpoint_spent_txid(btc, &connector_e.txid, u64::from(connector_e.vout)).await?
-    else {
-        return after_blocks(deps, "operator commit-pubin is not available yet", 1);
-    };
-
-    if connector_e_spent == graph.operator_commit_timeout.tx().compute_txid() {
-        if btc.get_tx_status(&connector_e_spent).await?.confirmed {
-            return Step::ignore("operator commit-timeout is confirmed");
-        }
-        return after_blocks(deps, "operator commit-timeout is not confirmed yet", 1);
-    }
-    // Commit-Pubin is not pre-signed: Connector-E may be any of its inputs.
-    // Its WOTS data counts once seen, confirmed or not.
-    let Some((_, _, commit_pubin_txin)) =
-        outpoint_spent_txin(btc, &connector_e.txid, u64::from(connector_e.vout)).await?
-    else {
-        return after_blocks(deps, "operator commit-pubin is not available yet", 1);
-    };
-    let wci_txid = graph.watchtower_challenge_init.tx().compute_txid();
-    let timeout_txids = graph
-        .watchtower_challenge_timeouts
-        .iter()
-        .map(|tx| tx.tx().compute_txid())
-        .collect::<Vec<_>>();
-    let (ack_txins, acks_settled) = match collect_ack_txins(btc, &wci_txid, &timeout_txids).await {
-        Ok(acks) => acks,
-        Err(error) => {
-            return after_blocks(deps, format!("operator ACK inputs are not ready: {error}"), 1);
-        }
-    };
-    match validate_pubin_disprove(graph, &commit_pubin_txin, assert_txin, &ack_txins) {
-        Ok(Some((witness_data, _))) => {
-            // PubinDisprove is not pre-signed, so fund it directly rather
-            // than relying on CPFP.
-            let input_amount = graph
-                .operator_assert
-                .connector_d_input()
-                .map_err(|e| anyhow!("failed to get connector-d input: {e}"))?
-                .amount;
-            let txin = build_pubin_disprove_txin(graph, witness_data)?;
-            let outputs = vec![
-                goat::scripts::p2a_output(),
-                // Keep the transaction above Bitcoin Core's minimum
-                // non-witness relay size.
-                bitcoin::TxOut {
-                    value: Amount::ZERO,
-                    script_pubkey: goat::scripts::generate_opreturn_script(
-                        PUBIN_DISPROVE_OP_RETURN_DATA.to_vec(),
-                    ),
-                },
-            ];
-            let verifier_keypair = VerifierMasterKey::new(get_bitvm_key()?).master_keypair();
-            let txid = build_sign_and_broadcast_tx(
-                btc,
-                verifier_keypair,
-                vec![txin],
-                input_amount,
-                outputs,
-            )
-            .await?;
-            info!(event = "graph_challenge", graph_id = %graph_id, txid = %txid, "Pubin-Disprove broadcast");
-            broadcast_pending(deps, &format!("Pubin-Disprove {txid}"))
-        }
-        // An ACK published later may still disprove this pubin.
-        Ok(None) if !acks_settled => {
-            after_blocks(deps, "operator ACK connectors are not settled yet", 1)
-        }
-        Ok(None) => Step::ignore("operator assert proof and committed pubin are valid"),
-        Err(error) => {
-            after_blocks(deps, format!("PubinDisprove validation is not ready: {error}"), 1)
-        }
-    }
-}
-
-async fn challenge_invalid_assert(
-    deps: &JobDeps,
-    graph: &BitvmGcGraph,
-    assert_tx: &bitcoin::Transaction,
-) -> Result<Step> {
-    let instance_id = graph.parameters.instance_parameters.instance_id;
-    let graph_id = graph.parameters.graph_id;
-    let broadcast = broadcast_verifier_challenge_assert_tx(
-        &deps.local_db,
-        &deps.btc_client,
-        graph,
-        instance_id,
-        graph_id,
-        assert_tx,
-        false,
-    )
-    .await?;
-    if broadcast.is_none() {
-        // Without the BABE verifier state the assert cannot be challenged by
-        // this node; repeating the proof work every block would not change that.
-        warn!(event = "graph_challenge", graph_id = %graph_id, "ChallengeAssert cannot be built: BABE verifier state or soldering proof reference missing");
-        alert("verifier_assert_unavailable");
-        return Step::ignore("ChallengeAssert not built: missing BABE verifier state");
-    }
-    broadcast_pending(deps, "ChallengeAssert")
-}
-
-const PUBIN_DISPROVE_OP_RETURN_DATA: &[u8] = b"pubin-disprove";
-
-pub async fn broadcast_verifier_challenge_assert_tx(
-    local_db: &LocalDB,
-    btc_client: &client::btc_chain::BTCClient,
-    graph: &BitvmGcGraph,
-    instance_id: Uuid,
-    graph_id: Uuid,
-    assert_tx: &bitcoin::Transaction,
-    strict: bool,
-) -> Result<Option<(Txid, usize)>> {
-    let verifier_pubkey = local_verifier_pubkey()?;
-    let Some(verifier_index) =
-        find_verifier_index_by_pubkey(&graph.parameters.gc_data, &verifier_pubkey)?
-    else {
-        if strict {
-            bail!("local verifier has no graph slot for {instance_id}:{graph_id}");
-        }
-        tracing::debug!(
-            "Ignore AssertSent for {instance_id}:{graph_id}: local verifier has no graph slot"
-        );
-        return Ok(None);
-    };
-    validate_verifier_slot(graph, verifier_index)?;
-
-    let assert_txin = assert_tx
-        .input
-        .first()
-        .ok_or_else(|| anyhow!("operator assert transaction has no input"))?;
-    let assert_witness = extract_operator_assert_witness_for_challenge(graph, assert_txin)
-        .map_err(|e| anyhow!("failed to extract operator assert witness: {e}"))?;
-    let vk = crate::vk::get_vk().await.context("load Groth16 verifying key for operator assert")?;
-    let static_input = derive_operator_static_input()?;
-
-    let Some(saved_verifier_state) =
-        load_babe_setup_state(local_db, instance_id, graph_id)?.and_then(|state| state.verifier)
-    else {
-        if strict {
-            bail!("missing BABE verifier setup state for {instance_id}:{graph_id}");
-        }
-        warn!("Ignore AssertSent for {instance_id}:{graph_id}: missing BABE verifier setup state");
-        return Ok(None);
-    };
-    if saved_verifier_state.soldering_proof_ready.is_none() {
-        if strict {
-            bail!("missing soldering proof reference for {instance_id}:{graph_id}");
-        }
-        warn!("Ignore AssertSent for {instance_id}:{graph_id}: missing soldering proof reference");
-        return Ok(None);
-    }
-    #[cfg(feature = "mock-gc")]
-    crate::mock_gc::simulate(crate::mock_gc::GcOp::Challenge).await;
-    let challenge_witness = build_real_challenge_assert_witness(
-        &saved_verifier_state.private_state,
-        &saved_verifier_state.setup_package,
-        &saved_verifier_state.finalized_indices,
-        &vk,
-        static_input,
-        &assert_witness,
-        verifier_index,
-    )?;
-    let labels: [Vec<u8>; goat::assert_scripts::INPUT_WIRE_NUM] = challenge_witness
-        .witness
-        .input_labels
-        .iter()
-        .map(|label| label.to_vec())
-        .collect::<Vec<_>>()
-        .try_into()
-        .map_err(|labels: Vec<Vec<u8>>| {
-            anyhow!(
-                "BABE challenge witness exposes {} labels; expected {}",
-                labels.len(),
-                goat::assert_scripts::INPUT_WIRE_NUM
-            )
-        })?;
-    let operator_assert_txin = assert_tx
-        .input
-        .first()
-        .cloned()
-        .ok_or_else(|| anyhow!("operator assert transaction has no input"))?;
-    let challenge_assert_tx =
-        build_verifier_assert_tx(graph, operator_assert_txin, verifier_index, labels)?;
-    let challenge_assert_txid = challenge_assert_tx.compute_txid();
-    if btc_client.get_tx(&challenge_assert_txid).await?.is_some() {
-        info!(
-            "Verifier ChallengeAssert already exists for {instance_id}:{graph_id}: verifier_index={verifier_index}, txid={challenge_assert_txid}"
-        );
-        return Ok(Some((challenge_assert_txid, verifier_index)));
-    }
-    let input_amount =
-        graph.verifier_asserts[verifier_index].prev_outs().iter().map(|o| o.value).sum::<Amount>();
-    broadcast_tx_with_cpfp(btc_client, challenge_assert_tx, input_amount).await?;
-    info!(event = "graph_challenge", graph_id = %graph_id, verifier_index, txid = %challenge_assert_txid, "Verifier-ChallengeAssert broadcast");
-    Ok(Some((challenge_assert_txid, verifier_index)))
-}
-
-/// A Verifier-Assert unanswered past `T2`: Disprove-X by its own verifier.
-async fn disprove(
-    deps: &JobDeps,
-    graph: &BitvmGcGraph,
-    challenge_assert_txid: Txid,
-    verifier_index: usize,
-) -> Result<Step> {
-    let btc = &deps.btc_client;
-    validate_expected_challenge_assert_txid(graph, verifier_index, challenge_assert_txid)?;
-    if graph.parameters.gc_data[verifier_index].verifier_pubkey != local_verifier_pubkey()? {
-        return Step::ignore(format!("local verifier does not own slot {verifier_index}"));
-    }
-    if btc.get_tx(&challenge_assert_txid).await?.is_none() {
-        return after_blocks(deps, "ChallengeAssert is not available from the Bitcoin backend", 1);
-    }
-    let Some(assert_height) = btc.get_tx_status(&challenge_assert_txid).await?.block_height else {
-        return after_blocks(deps, "ChallengeAssert is not confirmed", 1);
-    };
-    let disprove_height = u64::from(assert_height)
-        + disprove_timelock_with_config(
-            graph.parameters.instance_parameters.network,
-            &graph.parameters.timelock_config,
-        ) as u64;
-    // Broadcast as soon as the next block satisfies the CSV.
-    let next_height = u64::from(btc.get_height().await?) + 1;
-    if next_height < disprove_height {
-        return after_blocks(
-            deps,
-            "disprove timelock has not expired",
-            disprove_height - next_height,
-        );
-    }
-    if let Some(step) = settled_by(
-        deps,
-        &spend_of(btc, &challenge_assert_txid, 0).await?,
-        "verifier assertion output",
-    ) {
+    if let Some(step) =
+        settled_by(deps, &spend_of(btc, &gate.txid, gate.vout.into()).await?, "completion gate")
+    {
         return step;
     }
-    // The Gateway pays the disprover named in output 0's OP_RETURN; it identifies
-    // the Disprove by its inputs, so the added output does not stop settlement.
-    let reward_address = crate::env::get_node_goat_address().map(|address| address.into_array());
-    let disprove_tx = build_disprove_tx(graph, verifier_index, reward_address)?;
-    let disprove_txid = disprove_tx.compute_txid();
-    let input_amount =
-        graph.disproves[verifier_index].prev_outs().iter().map(|o| o.value).sum::<Amount>();
-    broadcast_tx_with_cpfp(btc, disprove_tx, input_amount).await?;
-    info!(event = "graph_challenge", graph_id = %graph.parameters.graph_id, verifier_index, txid = %disprove_txid, "Disprove broadcast");
-    broadcast_pending(deps, &format!("Disprove of slot {verifier_index}"))
+    let blocks = timeout.unsigned().input[0].sequence.0;
+    if btc.get_height().await?.saturating_add(1) < height.saturating_add(blocks) {
+        return after_blocks(deps, "AssertTimeout immature", 1);
+    }
+    let sig = graph.assert_sigs.last().context("missing timeout signature")?;
+    let tx = timeout.finalize(std::slice::from_ref(sig), &[])?;
+    broadcast_tx(btc, &tx).await?;
+    broadcast_pending(deps, "AssertTimeout")
+}
+
+async fn disprove(deps: &JobDeps, graph: &BitvmGcGraph, complete: Txid) -> Result<Step> {
+    let btc = &deps.btc_client;
+    let p = &graph.publication;
+    let d = p.connector_d();
+    let slot = &graph.parameters.gc_data[0];
+    if local_verifier_pubkey()? != slot.verifier_pubkey || complete != d.txid {
+        return Step::ignore("wrong verifier or Complete");
+    }
+    if !tx_confirmed(btc, &complete).await? {
+        return after_blocks(deps, "Complete disconnected", 1);
+    }
+    if let Some(step) =
+        settled_by(deps, &spend_of(btc, &complete, d.vout.into()).await?, "Complete:D")
+    {
+        return step;
+    }
+    let mut reveals = Vec::with_capacity(p.reveals.len());
+    for t in &p.reveals {
+        let id = t.unsigned().compute_txid();
+        reveals.push(btc.get_tx(&id).await?.context("confirmed Reveal unavailable")?);
+    }
+    let stacks = p.reveal_stacks(&reveals)?;
+    let rt = StarkRuntime::get()?;
+    let m = &slot.manifest;
+    let label = rt.store.verify(
+        &m.statement.graph,
+        &rt.circuit,
+        m,
+        m.commitment,
+        m.statement.reject_hash,
+        Some(&stacks),
+    )?;
+    let (acks, guest);
+    let evidence = if let Some(label) = label {
+        Evidence::Reject(label)
+    } else {
+        let e = graph
+            .watchtower_challenge_init
+            .connector_e_input()
+            .map_err(|e| anyhow!("{e}"))?
+            .outpoint;
+        let Some((spent, _, input)) = outpoint_spent_txin(btc, &e.txid, e.vout.into()).await?
+        else {
+            return after_blocks(deps, "waiting for CommitPubin", 1);
+        };
+        if spent == graph.operator_commit_timeout.tx().compute_txid()
+            || input.previous_output != e
+            || !tx_confirmed(btc, &spent).await?
+        {
+            return after_blocks(deps, "no confirmed CommitPubin", 1);
+        }
+        let timeouts = graph
+            .watchtower_challenge_timeouts
+            .iter()
+            .map(|t| t.tx().compute_txid())
+            .collect::<Vec<_>>();
+        let (inputs, settled) = collect_ack_txins(btc, &e.txid, &timeouts).await?;
+        (acks, guest) = public_evidence(graph, &input, &inputs)?;
+        if !public_mismatch(graph, &acks, &guest, &stacks[0])? {
+            if !settled {
+                return after_blocks(deps, "waiting for ACK evidence", 1);
+            }
+            info!(graph_id=%graph.parameters.graph_id,"valid proof and matching public inputs");
+            return Step::ignore("valid proof and matching public inputs");
+        }
+        Evidence::PublicMismatch { acks: &acks, guest: &guest, reveal_zero: &reveals[0] }
+    };
+    let key = VerifierMasterKey::new(get_bitvm_key()?).master_keypair();
+    let address = node_p2wsh_address(get_network(), &key.public_key().into());
+    let rate = get_fee_rate(btc).await?.max(1.0);
+    let base = if label.is_some() { 220 } else { 60_000 };
+    let (coins, fee, _) = get_proper_utxo_set(btc, base, address.clone(), Amount::ZERO, rate)
+        .await?
+        .context("insufficient Disprove fees")?;
+    let value = p.complete.unsigned().output[d.vout as usize].value
+        + coins.iter().map(|i| i.amount).sum::<Amount>()
+        - fee;
+    let mut tx = p.disprove(
+        evidence,
+        &coins,
+        bitcoin::TxOut { value, script_pubkey: address.script_pubkey() },
+    )?;
+    for (i, coin) in coins.iter().enumerate() {
+        node_sign(&mut tx, i + 1, coin.amount, bitcoin::EcdsaSighashType::All, &key)?;
+    }
+    anyhow::ensure!(
+        tx.weight().to_wu() <= 400_000 && fee.to_sat() >= tx.vsize() as u64,
+        "nonstandard Disprove"
+    );
+    deps.local_db
+        .acquire()
+        .await?
+        .record_disprove_candidate(graph.parameters.graph_id, &tx)
+        .await?;
+    broadcast_tx(btc, &tx).await?;
+    broadcast_pending(deps, "Disprove")
 }
 
 // ---------------------------------------------------------------- operator
@@ -1106,7 +929,12 @@ async fn watchtower_challenge_init(
         .connector_a_input()
         .map_err(|e| anyhow!("failed to get connector-a input: {e}"))?
         .outpoint;
-    if !challenge_spends_connector_a(&challenge_tx, connector_a) {
+    if outpoint_spent_confirmed(btc, &connector_a.txid, connector_a.vout.into()).await?
+        != Some(challenge_txid)
+        || challenge_tx.compute_txid() != challenge_txid
+        || graph.publication.funding_for_challenge(Some(&challenge_tx)).is_err()
+        || !challenge_spends_connector_a(&challenge_tx, connector_a)
+    {
         return Step::ignore("challenge does not spend connector-A");
     }
     let (master, _) = local_operator()?;
@@ -1263,19 +1091,30 @@ async fn commit_pubin(deps: &JobDeps, graph: &BitvmGcGraph) -> Result<Step> {
             return after_blocks(deps, format!("operator pubin inputs are not ready: {error}"), 1);
         }
     };
-    let guest_pubin = build_operator_guest_pubin(
-        &best_block_hash,
-        &graph.parameters.pubin_disprove_constant,
-        &included_bitmap,
-    );
+    let guest_pubin =
+        build_operator_guest_pubin(&best_block_hash, &graph.publication.constant, &included_bitmap);
     let (master, _) = local_operator()?;
     let wots_secret = master.commit_pubin_wots_keypair_for_graph(graph_id).0;
-    let signed_input = operator_sign_commit_pubin(graph, &wots_secret, &guest_pubin)?;
-    let connector_e_amount = graph
-        .watchtower_challenge_init
-        .connector_e_input()
-        .map_err(|e| anyhow!("failed to get connector-e input: {e}"))?
-        .amount;
+    let input = graph.watchtower_challenge_init.connector_e_input().map_err(|e| anyhow!("{e}"))?;
+    anyhow::ensure!(
+        Wots96::generate_public_key(&wots_secret)
+            == graph.parameters.operator_commit_pubin_wots_pubkey,
+        "wrong guest key"
+    );
+    let signing = signing_context(deps, graph)?;
+    let scope = signing.commit_pubin(&wots_secret, &guest_pubin, input.outpoint).await?;
+    let pending = signing.pending(scope, &HashSet::new()).await?;
+    let shard = pending.first().context("missing frozen guest witness")?;
+    anyhow::ensure!(shard.outpoint == input.outpoint, "wrong guest prevout");
+    let e = graph.connector_e();
+    let connector_e_amount = input.amount;
+    let mut signed_input = e.generate_taproot_leaf_tx_in(0, &input);
+    goat::transactions::signing::populate_taproot_txin_witness(
+        &mut signed_input,
+        &e.generate_taproot_spend_info(),
+        &e.generate_taproot_leaf_script(0),
+        bincode::deserialize(&shard.witness)?,
+    );
     let txid = build_sign_and_broadcast_tx(
         btc,
         master.master_keypair(),
@@ -1288,304 +1127,185 @@ async fn commit_pubin(deps: &JobDeps, graph: &BitvmGcGraph) -> Result<Step> {
     broadcast_pending(deps, &format!("Operator-Commit-Pubin {txid}"))
 }
 
-/// Watchtower flow over and pubin committed: prove and assert.
-async fn prover_assert(deps: &JobDeps, mut graph: BitvmGcGraph) -> Result<Step> {
-    let btc = &deps.btc_client;
-    let instance_id = graph.parameters.instance_parameters.instance_id;
-    let graph_id = graph.parameters.graph_id;
-    // The assert's input on chain (an assert of ours included) ends the job.
-    let assert_input = graph
-        .operator_assert
-        .tx()
-        .input
-        .first()
-        .ok_or_else(|| anyhow!("operator assert has no input"))?
-        .previous_output;
-    if let Some(step) = settled_by(
-        deps,
-        &spend_of(btc, &assert_input.txid, u64::from(assert_input.vout)).await?,
-        "assert input",
-    ) {
-        return step;
-    }
-    let proof = match get_operator_proof(
+fn signing_context<'a>(deps: &'a JobDeps, graph: &'a BitvmGcGraph) -> Result<StarkSigning<'a>> {
+    let runtime = StarkRuntime::get()?;
+    let m = &graph.parameters.gc_data[0].manifest;
+    StarkSigning::new(
         &deps.local_db,
-        &deps.http_client,
-        &graph,
-        btc,
-        instance_id,
-        graph_id,
+        &runtime.store,
+        &m.statement.graph,
+        &runtime.circuit,
+        m,
+        m.commitment,
+        m.statement.reject_hash,
     )
-    .await?
-    {
-        ProofPoll::Ready(proof) => proof,
-        ProofPoll::NotReady(wait_secs) => {
-            // Not ready yet, never "never": the assert must follow once the proof exists.
-            return Step::retry("operator proof is not ready", (wait_secs as i64).max(1));
-        }
-        ProofPoll::Failed(reason) => {
-            error!(event = "graph_challenge", graph_id = %graph_id, %reason, "the proof builder cannot produce the operator proof; no assert");
-            alert("operator_proof_failed");
-            return Step::ignore(format!("operator proof failed: {reason}"));
-        }
-        ProofPoll::Cancelled => {
-            error!(event = "graph_challenge", graph_id = %graph_id, "the operator proof task was cancelled; no assert");
-            alert("operator_proof_failed");
-            return Step::ignore("operator proof task cancelled");
-        }
-    };
-    let (master, _) = local_operator()?;
-    let assert_secret = master.assert_wots_keypair_for_graph(graph_id).0;
-    let dynamic_input = operator_assert_dynamic_input(&proof.public_inputs)?;
-    let witness = build_assert_witness(&proof.proof, &assert_secret, dynamic_input)?;
-    // The WOTS key signs once: check the proof as the verifiers will before using it.
-    let vk = crate::vk::get_vk().await.context("load Groth16 verifying key for operator assert")?;
-    if !check_own_assert_proof(&witness, &vk, derive_operator_static_input()?) {
-        bail!("operator proof fails Groth16 verification; not signing the assert");
-    }
-    let message = assert_wots_message(&witness)?;
-    // Signed in memory only: nothing is revealed until the broadcast below.
-    let assert_tx =
-        operator_sign_assert(&mut graph, &assert_secret, &message, &witness.pi2, &witness.pi3)?;
-    if let Some(step) = check_own_assert_pubin(deps, &graph, &assert_tx).await? {
-        return Ok(step);
-    }
-    let mut asserted_proof = Vec::new();
-    proof.proof.serialize_compressed(&mut asserted_proof)?;
-    let mut setup_state = load_babe_setup_state(&deps.local_db, instance_id, graph_id)?
-        .ok_or_else(|| anyhow!("missing operator BABE setup state for graph {graph_id}"))?;
-    let operator_state = setup_state
-        .operator
-        .as_mut()
-        .ok_or_else(|| anyhow!("missing operator BABE setup state for graph {graph_id}"))?;
-    if let Some(existing) = &operator_state.asserted_operator_proof
-        && existing != &asserted_proof
-    {
-        bail!("operator assertion proof conflicts with persisted proof");
-    }
-    operator_state.asserted_operator_proof = Some(asserted_proof);
-    save_babe_setup_state(&deps.local_db, instance_id, graph_id, &setup_state)?;
-    let input_amount = graph.operator_assert.prev_outs().iter().map(|o| o.value).sum::<Amount>();
-    let assert_txid = assert_tx.compute_txid();
-    broadcast_tx_with_cpfp(btc, assert_tx, input_amount).await?;
-    info!(event = "graph_challenge", graph_id = %graph_id, txid = %assert_txid, "Prover-Assert broadcast");
-    broadcast_pending(deps, &format!("Prover-Assert {assert_txid}"))
 }
 
-/// Run the verifiers' Pubin-Disprove check against the operator's own signed
-/// assert and its on-chain Commit-Pubin; refuse to broadcast an assert that it
-/// would disprove.
-async fn check_own_assert_pubin(
-    deps: &JobDeps,
-    graph: &BitvmGcGraph,
-    assert_tx: &bitcoin::Transaction,
-) -> Result<Option<Step>> {
+/// Rebuild publication progress from active-chain transactions after every retry.
+async fn prover_assert(deps: &JobDeps, graph: BitvmGcGraph) -> Result<Step> {
     let btc = &deps.btc_client;
-    let connector_e = graph
-        .watchtower_challenge_init
-        .connector_e_input()
-        .map_err(|error| anyhow!("failed to resolve connector-E input: {error}"))?
-        .outpoint;
-    let Some((_, _, commit_pubin_txin)) =
-        outpoint_spent_txin(btc, &connector_e.txid, u64::from(connector_e.vout)).await?
-    else {
-        return after_blocks(deps, "own commit-pubin is not available yet", 1).map(Some);
-    };
-    let assert_txin = assert_tx
-        .input
-        .first()
-        .ok_or_else(|| anyhow!("operator assert transaction has no input"))?;
-    let wci_txid = graph.watchtower_challenge_init.tx().compute_txid();
-    let timeout_txids = graph
-        .watchtower_challenge_timeouts
-        .iter()
-        .map(|tx| tx.tx().compute_txid())
-        .collect::<Vec<_>>();
-    let (ack_txins, _) = collect_ack_txins(btc, &wci_txid, &timeout_txids).await?;
-    if validate_pubin_disprove(graph, &commit_pubin_txin, assert_txin, &ack_txins)?.is_some() {
-        bail!("operator proof does not match the committed pubin; not signing the assert");
-    }
-    Ok(None)
-}
-
-/// Recovers a `BabeChallengeAssertWitness` from the on-chain challenge assert tx.
-fn recover_challenge_assert_witness(
-    challenge_assert_tx: &bitcoin::Transaction,
-    verifier_index: usize,
-) -> Result<BabeChallengeAssertWitness> {
-    let txin = challenge_assert_tx
-        .input
-        .first()
-        .ok_or_else(|| anyhow!("challenge assert tx has no input"))?;
-    let items: Vec<Vec<u8>> = txin.witness.to_vec();
-    let expected_len = 2 * WOTS_SIG_COUNT + goat::assert_scripts::INPUT_WIRE_NUM + 2;
-    if items.len() != expected_len {
-        bail!(
-            "unexpected challenge assert witness length: {} (expected {expected_len})",
-            items.len()
-        );
-    }
-    let mut bitcoin_witness = bitcoin::Witness::new();
-    for item in &items[..2 * WOTS_SIG_COUNT] {
-        bitcoin_witness.push(item);
-    }
-    let wots_sig = Wots96::raw_witness_to_signature(&bitcoin_witness).to_vec();
-    let input_labels: Vec<[u8; 16]> = items
-        [2 * WOTS_SIG_COUNT..2 * WOTS_SIG_COUNT + goat::assert_scripts::INPUT_WIRE_NUM]
-        .iter()
-        .map(|item| item.as_slice().try_into())
-        .collect::<Result<_, _>>()
-        .map_err(|_| anyhow!("challenge assert label item is not 16 bytes"))?;
-    Ok(BabeChallengeAssertWitness {
-        verifier_index,
-        witness: ChallengeAssertWitnessRaw { input_labels, wots_sig },
-    })
-}
-
-/// A verifier asserted against the operator's proof: Wrongly-Challenged.
-async fn wrongly_challenged(
-    deps: &JobDeps,
-    graph: &BitvmGcGraph,
-    challenge_assert_txid: Txid,
-    verifier_index: usize,
-) -> Result<Step> {
-    let btc = &deps.btc_client;
-    let instance_id = graph.parameters.instance_parameters.instance_id;
-    let graph_id = graph.parameters.graph_id;
-    validate_expected_challenge_assert_txid(graph, verifier_index, challenge_assert_txid)?;
-    // Wrongly-Challenged and Disprove both spend the ChallengeAssert output:
-    // one on chain (ours included) ends the job.
-    if let Some(step) = settled_by(
-        deps,
-        &spend_of(btc, &challenge_assert_txid, 0).await?,
-        "verifier assertion output",
-    ) {
+    let p = &graph.publication;
+    let id = graph.parameters.graph_id;
+    let (operator, pk) = local_operator()?;
+    anyhow::ensure!(
+        graph.parameters.operator_pubkey == pk && graph.committee_pre_signed(),
+        "unauthorized publication"
+    );
+    let key = operator.master_keypair();
+    let funding = p.unsigned_funding().compute_txid();
+    let complete = p.complete.unsigned().compute_txid();
+    if let Some(step) = present(deps, &presence_of(btc, &complete).await?, "Complete") {
         return step;
     }
-    let Some(challenge_assert_tx) = btc.get_tx(&challenge_assert_txid).await? else {
-        return after_blocks(deps, "ChallengeAssert is not available from the Bitcoin backend", 1);
+    match presence_of(btc, &funding).await? {
+        Presence::Absent => {
+            let a = graph.kickoff.connector_a_input().map_err(|e| anyhow!("{e}"))?.outpoint;
+            let Some(spender) = outpoint_spent_confirmed(btc, &a.txid, a.vout.into()).await? else {
+                return after_blocks(deps, "waiting for confirmed Challenge", 1);
+            };
+            if spender == graph.take1.tx().compute_txid() {
+                return Step::ignore("Take1 confirmed");
+            }
+            let challenge = btc.get_tx(&spender).await?.filter(|tx| tx.compute_txid() == spender);
+            let template = p.funding_for_challenge(challenge.as_ref())?;
+            let signature = bitcoin::taproot::Signature {
+                signature: bitcoin::secp256k1::SECP256K1.sign_schnorr(&template.message(0)?, &key),
+                sighash_type: bitcoin::TapSighashType::All,
+            };
+            broadcast_tx(btc, &template.finalize(&[signature], &[])?).await?;
+            return broadcast_pending(deps, "Funding");
+        }
+        Presence::Mempool => return after_blocks(deps, "waiting for Funding", 1),
+        Presence::Confirmed => {}
+    }
+    let gate = p.timeout.unsigned().input[0].previous_output;
+    if let Some(step) =
+        settled_by(deps, &spend_of(btc, &funding, gate.vout.into()).await?, "completion gate")
+    {
+        return step;
+    }
+    let signing = signing_context(deps, &graph)?;
+    let mut confirmed = HashSet::new();
+    let mut outpoints = Vec::new();
+    let mut missing = HashSet::new();
+    for reveal in &p.reveals {
+        let tx = reveal.unsigned();
+        let presence = presence_of(btc, &tx.compute_txid()).await?;
+        if matches!(presence, Presence::Absent) {
+            missing.insert(tx.compute_txid());
+        }
+        for input in &tx.input {
+            outpoints.push(input.previous_output);
+            if matches!(presence, Presence::Confirmed) {
+                confirmed.insert(input.previous_output);
+            }
+        }
+    }
+    let e =
+        graph.watchtower_challenge_init.connector_e_input().map_err(|e| anyhow!("{e}"))?.outpoint;
+    let Some(commit) = outpoint_spent_confirmed(btc, &e.txid, e.vout.into()).await? else {
+        return after_blocks(deps, "waiting for confirmed CommitPubin", 1);
     };
-    let challenge_witness = recover_challenge_assert_witness(&challenge_assert_tx, verifier_index)?;
-    if challenge_witness.verifier_index != verifier_index {
-        bail!(
-            "challenge witness verifier index {} does not match {verifier_index}",
-            challenge_witness.verifier_index
+    if commit == graph.operator_commit_timeout.tx().compute_txid() {
+        return Step::ignore("CommitTimeout confirmed");
+    }
+    if !signing.assert_started().await? {
+        let proof = match get_operator_proof(
+            &deps.local_db,
+            &deps.http_client,
+            &graph,
+            btc,
+            graph.parameters.instance_parameters.instance_id,
+            id,
+        )
+        .await?
+        {
+            ProofPoll::Ready(proof) => proof,
+            ProofPoll::NotReady(wait) => {
+                return Step::retry("operator proof pending", wait.max(1) as i64);
+            }
+            ProofPoll::Failed(reason) => {
+                alert("operator_proof_failed");
+                return Step::ignore(reason);
+            }
+            ProofPoll::Cancelled => return Step::ignore("operator proof cancelled"),
+        };
+        signing
+            .freeze_assert(AssertFreeze {
+                proof: &proof.proof,
+                tape: &proof.tape,
+                public: &proof.public,
+                outpoints: &outpoints,
+            })
+            .await?;
+    }
+    let scope = signing.sign_assert(&key.secret_key().secret_bytes()).await?;
+    let shards = signing
+        .pending(scope, &confirmed)
+        .await?
+        .into_iter()
+        .map(|s| (s.outpoint, s.witness))
+        .collect::<HashMap<_, _>>();
+    if missing.len() == p.reveals.len() {
+        let stacks = outpoints
+            .iter()
+            .map(|o| -> Result<_> {
+                Ok(bincode::deserialize(shards.get(o).context("missing signed shard")?)?)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let rt = StarkRuntime::get()?;
+        let m = &graph.parameters.gc_data[0].manifest;
+        anyhow::ensure!(
+            rt.store
+                .verify(
+                    &m.statement.graph,
+                    &rt.circuit,
+                    m,
+                    m.commitment,
+                    m.statement.reject_hash,
+                    Some(&stacks)
+                )?
+                .is_none(),
+            "operator assignment rejected"
         );
     }
-    let labels: [Vec<u8>; goat::assert_scripts::INPUT_WIRE_NUM] = challenge_witness
-        .witness
-        .input_labels
-        .iter()
-        .map(|label| label.to_vec())
-        .collect::<Vec<_>>()
-        .try_into()
-        .map_err(|labels: Vec<Vec<u8>>| {
-            anyhow!(
-                "BABE challenge witness exposes {} labels; expected {}",
-                labels.len(),
-                goat::assert_scripts::INPUT_WIRE_NUM
-            )
-        })?;
-    let operator_assert_txid = challenge_assert_tx
-        .input
-        .first()
-        .ok_or_else(|| anyhow!("published verifier assert transaction has no input"))?
-        .previous_output
-        .txid;
-    let operator_assert_tx = btc.get_tx(&operator_assert_txid).await?.ok_or_else(|| {
-        anyhow!("published operator assert transaction {operator_assert_txid} is unavailable")
-    })?;
-    let operator_assert_txin = operator_assert_tx
-        .input
-        .first()
-        .cloned()
-        .ok_or_else(|| anyhow!("published operator assert transaction has no input"))?;
-    let operator_assert_witness = extract_operator_assert_witness(graph, &operator_assert_txin)
-        .map_err(|e| anyhow!("failed to extract operator assert witness: {e}"))?;
-    let expected =
-        build_verifier_assert_tx(graph, operator_assert_txin.clone(), verifier_index, labels)?;
-    if expected.input.first().map(|input| &input.witness)
-        != challenge_assert_tx.input.first().map(|input| &input.witness)
-    {
-        bail!("published verifier assert witness does not match BABE challenge labels");
+    let mut sigs = graph.assert_sigs.as_slice();
+    for t in &p.reveals {
+        let tx = t.unsigned();
+        let (row, rest) =
+            sigs.split_at_checked(tx.input.len()).context("missing Reveal signatures")?;
+        sigs = rest;
+        if !missing.contains(&tx.compute_txid()) {
+            continue;
+        }
+        let stacks = tx
+            .input
+            .iter()
+            .map(|i| -> Result<_> {
+                Ok(bincode::deserialize(
+                    shards.get(&i.previous_output).context("missing frozen shard")?,
+                )?)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        broadcast_tx(btc, &t.finalize(row, &stacks)?).await?;
     }
-    let setup_state = load_babe_setup_state(&deps.local_db, instance_id, graph_id)?
-        .ok_or_else(|| anyhow!("missing operator BABE setup state for graph {graph_id}"))?;
-    let operator_state = setup_state
-        .operator
-        .ok_or_else(|| anyhow!("missing operator BABE setup state for graph {graph_id}"))?;
-    let candidate = selected_candidate_for_graph_index(&operator_state, verifier_index)?;
-    let soldering_proof_ready = candidate.soldering_proof_ready.as_ref().ok_or_else(|| {
-        anyhow!("missing soldering proof reference for verifier slot {verifier_index}")
-    })?;
-    let store_base_path = get_soldering_proof_payload_store_path()?;
-    let payload_path = soldering_proof_payload_store_path(
-        &store_base_path,
-        instance_id,
-        graph_id,
-        soldering_proof_ready.candidate_index,
-        &soldering_proof_ready.payload_hash,
-    )?;
-    let payload = read_soldering_proof_store_payload(&payload_path)
-        .await
-        .with_context(|| format!("read soldering proof payload from {payload_path}"))?;
-    let payload = decode_soldering_proof_payload(soldering_proof_ready, &payload)?;
-    let (_, finalized, soldering) = expand_compact_soldering_proof_payload(payload)
-        .context("expand compact soldering proof payload for challenge")?;
-    let prover_state = build_babe_prover_state(&candidate.setup_package, finalized, soldering)?;
-    let assert_witness = TxAssertWitness {
-        wots_sig: challenge_witness.witness.wots_sig.clone(),
-        pi2: operator_assert_witness.pi2,
-        pi3: operator_assert_witness.pi3,
-    };
-    let proof = recover_operator_proof_from_assert_witness(&assert_witness)
-        .context("recover asserted operator proof from on-chain assert witness")?;
-    let vk = crate::vk::get_vk()
-        .await
-        .context("load Groth16 verifying key for BABE wrongly challenged")?;
-    let (_, dyn_pubin) = assert_witness.try_recover_pi1_xd().ok_or_else(|| {
-        anyhow!("cannot recover dynamic input from challenge witness WOTS signature")
-    })?;
-    #[cfg(feature = "mock-gc")]
-    crate::mock_gc::simulate(crate::mock_gc::GcOp::Eval).await;
-    let wrongly_challenged_witness = recover_real_wrongly_challenged_witness(
-        &prover_state,
-        &challenge_witness,
-        &proof,
-        vk,
-        dyn_pubin,
-    )?;
-    let (input, input_amount) = operator_sign_wrongly_challenged(
-        graph,
-        verifier_index,
-        &wrongly_challenged_witness.final_msg,
-    )?;
-    let (master, _) = local_operator()?;
-    let txid = build_sign_and_broadcast_tx(
-        btc,
-        master.master_keypair(),
-        vec![input],
-        input_amount,
-        vec![
-            goat::scripts::p2a_output(),
-            // This makes the non-witness transaction size safely exceed the
-            // relay minimum even before the locally funded fee input is added.
-            bitcoin::TxOut {
-                value: Amount::ZERO,
-                script_pubkey: goat::scripts::generate_opreturn_script(
-                    WRONGLY_CHALLENGED_OP_RETURN_DATA.to_vec(),
-                ),
-            },
-        ],
-    )
-    .await?;
-    info!(event = "graph_challenge", graph_id = %graph_id, verifier_index, txid = %txid, "Wrongly-Challenged broadcast");
-    broadcast_pending(deps, &format!("Wrongly-Challenged {txid}"))
+    if !missing.is_empty() {
+        info!(graph_id=%id,"Reveal batch broadcast");
+    }
+    if confirmed.len() != outpoints.len()
+        || !tx_confirmed(btc, &graph.watchtower_challenge_init.tx().compute_txid()).await?
+    {
+        return after_blocks(deps, "waiting for Reveal and WCI confirmations", 1);
+    }
+    let (row, rest) = sigs
+        .split_at_checked(p.complete.unsigned().input.len())
+        .context("missing Complete signatures")?;
+    anyhow::ensure!(rest.len() == 1, "wrong timeout signature count");
+    broadcast_tx(btc, &p.complete.finalize(row, &[])?).await?;
+    info!(graph_id=%id,"Complete broadcast");
+    broadcast_pending(deps, "Complete")
 }
 
-const WRONGLY_CHALLENGED_OP_RETURN_DATA: &[u8] = b"wrongly-challenged";
-
-/// No challenge for `T1` after the kickoff: Take-1.
 async fn take1(deps: &JobDeps, row: &Graph, mut graph: BitvmGcGraph) -> Result<Step> {
     let btc = &deps.btc_client;
     let kickoff_txid = graph.kickoff.tx().compute_txid();
@@ -1629,7 +1349,7 @@ async fn take2(deps: &JobDeps, row: &Graph, mut graph: BitvmGcGraph) -> Result<S
             return step;
         }
     }
-    let assert_txid = graph.operator_assert.tx().compute_txid();
+    let assert_txid = graph.publication.connector_d().txid;
     let wci_txid = graph.watchtower_challenge_init.tx().compute_txid();
     let Some(assert_height) = btc.get_tx_status(&assert_txid).await?.block_height else {
         return after_blocks(deps, "prover assert is not confirmed yet", 1);
@@ -1948,11 +1668,21 @@ async fn finish_disproved(
         return Step::ignore("already disproved on Goat");
     }
     let connector_a = output_topology::kickoff::connector_a() as u64;
-    let challenge_start_tx = match outpoint_spent_txid(btc, &kickoff_txid, connector_a).await? {
+    let challenge_start_tx = match outpoint_spent_confirmed(btc, &kickoff_txid, connector_a).await?
+    {
         Some(spent_txid) if spent_txid == take1_txid => {
             return Step::ignore(format!("graph already settled by Take-1 {spent_txid}"));
         }
-        Some(spent_txid) => btc.get_tx(&spent_txid).await?,
+        Some(spent_txid) => btc.get_tx(&spent_txid).await?.filter(|tx| {
+            tx.compute_txid() == spent_txid
+                && tx.input.first().is_some_and(|i| {
+                    i.previous_output == bitcoin::OutPoint::new(kickoff_txid, connector_a as u32)
+                })
+                && tx.output.get(1).is_some_and(|o| {
+                    o.script_pubkey.len() == 22
+                        && o.script_pubkey.as_bytes().starts_with(&[0x6a, 20])
+                })
+        }),
         None => None,
     };
     let Some(challenge_finish_tx) = btc.get_tx(&challenge_finish_txid).await? else {
@@ -2002,21 +1732,6 @@ fn validate_watchtower_branches(graph: &BitvmGcGraph) -> Result<usize> {
         );
     }
     Ok(watchtower_num)
-}
-
-fn validate_expected_challenge_assert_txid(
-    graph: &BitvmGcGraph,
-    verifier_index: usize,
-    challenge_assert_txid: Txid,
-) -> Result<()> {
-    validate_verifier_slot(graph, verifier_index)?;
-    let expected_txid = graph.verifier_asserts[verifier_index].tx().compute_txid();
-    if challenge_assert_txid != expected_txid {
-        bail!(
-            "challenge assert txid {challenge_assert_txid} does not match graph verifier assert txid {expected_txid}"
-        );
-    }
-    Ok(())
 }
 
 /// The ACK inputs of every watchtower that ACKed, and whether every ACK
@@ -2207,134 +1922,5 @@ mod tests {
         assert_eq!(txid, commit_pubin_txid);
         assert_eq!(vin, 1);
         assert_eq!(txin.previous_output, bitcoin::OutPoint::new(wci_txid, connector_e_vout));
-    }
-
-    // ── recover_challenge_assert_witness ──────────────────────────────────────
-
-    fn build_challenge_assert_tx(
-        sig: &<Wots96 as Wots>::Signature,
-        labels: &[[u8; 16]],
-    ) -> bitcoin::Transaction {
-        let mut witness = bitcoin::Witness::new();
-        let raw_wots = Wots96::signature_to_raw_witness(sig);
-        for item in raw_wots.iter() {
-            witness.push(item);
-        }
-        for label in labels {
-            witness.push(label.as_slice());
-        }
-        witness.push([0xde, 0xad]); // placeholder script
-        witness.push([0xbe, 0xef]); // placeholder control block
-        bitcoin::Transaction {
-            version: bitcoin::transaction::Version(2),
-            lock_time: bitcoin::absolute::LockTime::ZERO,
-            input: vec![bitcoin::TxIn { witness, ..Default::default() }],
-            output: vec![],
-        }
-    }
-
-    #[test]
-    fn recover_challenge_assert_witness_extracts_wots_sig_and_labels() {
-        use bitvm_lib::operator::generate_assert_wots_key;
-
-        let (sk, _) = generate_assert_wots_key("test-challenge-witness");
-        let msg = [0x42u8; 96];
-        let sig = Wots96::sign(&sk, &msg);
-
-        let labels: Vec<[u8; 16]> =
-            (0..goat::assert_scripts::INPUT_WIRE_NUM).map(|i| [(i % 256) as u8; 16]).collect();
-
-        let tx = build_challenge_assert_tx(&sig, &labels);
-        let verifier_index = 3;
-        let recovered = recover_challenge_assert_witness(&tx, verifier_index).unwrap();
-
-        assert_eq!(recovered.verifier_index, verifier_index);
-        assert_eq!(recovered.witness.wots_sig.len(), WOTS_SIG_COUNT);
-        assert_eq!(recovered.witness.input_labels.len(), goat::assert_scripts::INPUT_WIRE_NUM);
-
-        let mut bw = bitcoin::Witness::new();
-        for item in Wots96::signature_to_raw_witness(&sig).iter() {
-            bw.push(item);
-        }
-        assert_eq!(recovered.witness.wots_sig, Wots96::raw_witness_to_signature(&bw).to_vec());
-
-        // labels are correctly extracted
-        for (i, label) in recovered.witness.input_labels.iter().enumerate() {
-            assert_eq!(label[0], (i % 256) as u8, "label {i} mismatch");
-        }
-    }
-
-    #[test]
-    fn recover_challenge_assert_witness_rejects_wrong_length() {
-        use bitvm_lib::operator::generate_assert_wots_key;
-
-        let (sk, _) = generate_assert_wots_key("test-wrong-len");
-        let sig = Wots96::sign(&sk, &[0u8; 96]);
-        let labels: Vec<[u8; 16]> = vec![[0u8; 16]; goat::assert_scripts::INPUT_WIRE_NUM];
-
-        // one label short
-        let mut short_labels = labels.clone();
-        short_labels.pop();
-        let bad_tx = build_challenge_assert_tx(&sig, &short_labels);
-        assert!(recover_challenge_assert_witness(&bad_tx, 0).is_err());
-
-        // no inputs at all
-        let empty_tx = bitcoin::Transaction {
-            version: bitcoin::transaction::Version(2),
-            lock_time: bitcoin::absolute::LockTime::ZERO,
-            input: vec![],
-            output: vec![],
-        };
-        assert!(recover_challenge_assert_witness(&empty_tx, 0).is_err());
-    }
-
-    #[test]
-    fn wrongly_challenge_outputs_exceed_minimum_non_witness_size() {
-        // Bitcoin Core rejects standard transactions smaller than 65 non-witness bytes.
-        let tx = bitcoin::Transaction {
-            version: bitcoin::transaction::Version(2),
-            lock_time: bitcoin::absolute::LockTime::ZERO,
-            input: vec![bitcoin::TxIn::default()],
-            output: vec![
-                goat::scripts::p2a_output(),
-                bitcoin::TxOut {
-                    value: Amount::ZERO,
-                    script_pubkey: goat::scripts::generate_opreturn_script(
-                        WRONGLY_CHALLENGED_OP_RETURN_DATA.to_vec(),
-                    ),
-                },
-            ],
-        };
-
-        assert!(
-            tx.base_size() >= 65,
-            "wrongly-challenge transaction is {} non-witness bytes",
-            tx.base_size()
-        );
-    }
-
-    #[test]
-    fn pubin_disprove_outputs_exceed_minimum_non_witness_size() {
-        // Bitcoin Core rejects standard transactions smaller than 65 non-witness bytes.
-        let tx = bitcoin::Transaction {
-            version: bitcoin::transaction::Version(2),
-            lock_time: bitcoin::absolute::LockTime::ZERO,
-            input: vec![bitcoin::TxIn::default()],
-            output: vec![
-                goat::scripts::p2a_output(),
-                bitcoin::TxOut {
-                    value: Amount::ZERO,
-                    script_pubkey: goat::scripts::generate_opreturn_script(
-                        PUBIN_DISPROVE_OP_RETURN_DATA.to_vec(),
-                    ),
-                },
-            ],
-        };
-
-        assert!(
-            tx.base_size() >= 65,
-            "pubin-disprove transaction is {} non-witness bytes",
-            tx.base_size()
-        );
     }
 }

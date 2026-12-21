@@ -19,25 +19,13 @@ anyhow = { workspace = true }
 hex = { workspace = true }
 bitcoin-script = { workspace = true }
 tracing = { workspace = true }
-ark-bn254 = { workspace = true }
-ark-groth16 = { workspace = true }
-ark-serialize = { workspace = true }
-ark-ff = { workspace = true }
-ark-ec = { workspace = true }
-verifiable-circuit-babe = { workspace = true }
 garbled-snark-verifier = { workspace = true }
-soldering-host = { workspace = true }
 rayon = { workspace = true }
 blake3.workspace = true
 p3-field.workspace = true
 p3-binary-field = { git = "https://github.com/ProjectZKM/Plonky3", rev = "c37bfaabd5aa3b90fe261c8ab1af2753490b5940" }
 # Only ZTAP bytes and the shared gate API cross the WHIR / Ziren field boundary.
 whir-gc = { git = "https://github.com/GOATNetwork/bitcoin-stark-verifier", rev = "82a7b505b668038704ef90ddca1bed2191863d14" }
-
-# Only needed by the compile-time `mock-gc` feature, to wrap the mocked soldered
-# output in a structurally-real `ZKMProofWithPublicValues` so the node's payload
-# plumbing (compact/expand, SolderingProof::output) keeps working unchanged.
-zkm-sdk = { workspace = true, optional = true }
 
 serde-big-array = { workspace = true }
 serde_json = { workspace = true }
@@ -48,8 +36,6 @@ strum = { workspace = true, features = ["derive"] }
 
 [dev-dependencies]
 tempfile.workspace = true
-ark-crypto-primitives = { workspace = true }
-ark-ec = { workspace = true }
 esplora-client = { workspace = true }
 rand_chacha = { workspace = true }
 reqwest = { workspace = true }
@@ -57,7 +43,4 @@ reqwest-0-11 = { package = "reqwest", version = "0.11.27", default-features = fa
 tokio = { workspace = true, features = ["macros", "time"] }
 
 [features]
-default = []
-# Replace the real BABE/GC/soldering machinery with deterministic, on-chain-valid
-# mocks. Localnet only. See node feature `mock-gc` which forwards to this one.
-mock-gc = ["dep:zkm-sdk"]
+test-fixtures = []

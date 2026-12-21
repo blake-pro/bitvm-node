@@ -209,6 +209,56 @@ impl GraphRuntimeUpdate {
 }
 
 impl StorageProcessor<'_> {
+    pub async fn bind_stark_peer(
+        &mut self,
+        graph: Uuid,
+        instance: Uuid,
+        key: &str,
+        peer: &str,
+    ) -> anyhow::Result<bool> {
+        sqlx::query("INSERT INTO stark_peer(graph_id,instance_id,pubkey,peer_id) VALUES (?,?,?,?) ON CONFLICT(graph_id) DO NOTHING")
+            .bind(graph).bind(instance).bind(key).bind(peer).execute(self.conn()).await?;
+        Ok(self.stark_peer(graph, instance).await? == Some((key.into(), peer.into())))
+    }
+
+    pub async fn stark_peer(
+        &mut self,
+        graph: Uuid,
+        instance: Uuid,
+    ) -> anyhow::Result<Option<(String, String)>> {
+        Ok(sqlx::query_as(
+            "SELECT pubkey,peer_id FROM stark_peer WHERE graph_id=? AND instance_id=?",
+        )
+        .bind(graph)
+        .bind(instance)
+        .fetch_optional(self.conn())
+        .await?)
+    }
+
+    pub async fn record_disprove_candidate(
+        &mut self,
+        graph: Uuid,
+        tx: &bitcoin::Transaction,
+    ) -> anyhow::Result<()> {
+        sqlx::query("INSERT INTO disprove_candidate(graph_id,txid,raw_tx,created_at) VALUES (?,?,?,?) ON CONFLICT(graph_id,txid) DO NOTHING")
+            .bind(graph).bind(tx.compute_txid().to_string()).bind(bitcoin::consensus::serialize(tx))
+            .bind(get_current_timestamp_secs()).execute(self.conn()).await?;
+        Ok(())
+    }
+
+    /// Replace both observations, including NULL when a block is disconnected.
+    pub async fn reconcile_graph_spends(
+        &mut self,
+        graph: Uuid,
+        challenge: Option<bitcoin::Txid>,
+        disprove: Option<bitcoin::Txid>,
+    ) -> anyhow::Result<()> {
+        sqlx::query("UPDATE graph SET challenge_txid=?,disprove_txid=? WHERE graph_id=? AND (challenge_txid IS NOT ? OR disprove_txid IS NOT ?)")
+            .bind(challenge.map(SerializableTxid)).bind(disprove.map(SerializableTxid)).bind(graph)
+            .bind(challenge.map(SerializableTxid)).bind(disprove.map(SerializableTxid)).execute(self.conn()).await?;
+        Ok(())
+    }
+
     pub async fn upsert_pending_graph_init(
         &mut self,
         instance_id: &Uuid,
@@ -323,6 +373,7 @@ impl StorageProcessor<'_> {
         if graph.status != GraphStatus::OperatorPresigned.to_string()
             || !graph.sub_status.is_empty()
             || graph.challenge_txid.is_some()
+            || graph.disprove_txid.is_some()
             || graph.init_withdraw_tx_hash.is_some()
             || graph.bridge_out_start_at != 0
             || graph.proceed_withdraw_height != 0
@@ -332,8 +383,7 @@ impl StorageProcessor<'_> {
                 graph.graph_id
             );
         }
-        let verifier_assert_txids_json = serde_json::to_string(&graph.verifier_assert_txids)?;
-        let disprove_txids_json = serde_json::to_string(&graph.disprove_txids)?;
+        let assert_reveal_txids_json = serde_json::to_string(&graph.assert_reveal_txids)?;
         let watchtower_challenge_timeout_txids_json =
             serde_json::to_string(&graph.watchtower_challenge_timeout_txids)?;
         let operator_challenge_nack_txids_json =
@@ -342,10 +392,10 @@ impl StorageProcessor<'_> {
             "INSERT INTO graph (graph_id, instance_id, kickoff_index, from_addr, to_addr, amount, challenge_amount,
                     status, sub_status, operator_pubkey, definition_hash, cur_prekickoff_txid, next_prekickoff, force_skip_kickoff_txid,
                     quick_challenge_txid, challenge_incomplete_kickoff_txid, pegin_txid, kickoff_txid, take1_txid,
-                    challenge_txid, take2_txid, watchtower_challenge_init_txid, operator_assert_txid, verifier_assert_txids, disprove_txids,
+                    challenge_txid, take2_txid, watchtower_challenge_init_txid, assert_funding_txid, assert_reveal_txids, assert_complete_txid, assert_timeout_txid, disprove_txid,
                     watchtower_challenge_timeout_txids, operator_challenge_nack_txids, operator_commit_timeout_txid,
                     init_withdraw_tx_hash, bridge_out_start_at, status_updated_at, proceed_withdraw_height, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(graph_id) DO UPDATE SET
                     from_addr = CASE
                         WHEN graph.from_addr = '' AND excluded.from_addr <> '' THEN excluded.from_addr
@@ -380,9 +430,11 @@ impl StorageProcessor<'_> {
         .bind(Option::<SerializableTxid>::None)
         .bind(graph.take2_txid.clone())
         .bind(graph.watchtower_challenge_init_txid.clone())
-        .bind(graph.operator_assert_txid.clone())
-        .bind(verifier_assert_txids_json)
-        .bind(disprove_txids_json)
+        .bind(graph.assert_funding_txid.clone())
+        .bind(assert_reveal_txids_json)
+        .bind(graph.assert_complete_txid.clone())
+        .bind(graph.assert_timeout_txid.clone())
+        .bind(Option::<SerializableTxid>::None)
         .bind(watchtower_challenge_timeout_txids_json)
         .bind(operator_challenge_nack_txids_json)
         .bind(graph.operator_commit_timeout_txid.clone())
@@ -593,9 +645,9 @@ impl StorageProcessor<'_> {
                     challenge_txid,
                     take2_txid,
                     watchtower_challenge_init_txid,
-                    operator_assert_txid,
-                    verifier_assert_txids,
-                    disprove_txids,
+                    assert_funding_txid,
+                    assert_reveal_txids,
+                    assert_complete_txid, assert_timeout_txid, disprove_txid,
                     watchtower_challenge_timeout_txids,
                     operator_challenge_nack_txids,
                     operator_commit_timeout_txid,

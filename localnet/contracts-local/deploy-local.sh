@@ -33,6 +33,9 @@ cast(){ "$CAST" "$@"; }
 [ -f "$STATE_DIR/keys.env" ] || die "missing $STATE_DIR/keys.env (run tools/gen-keys.sh first)"
 set -a; source "$STATE_DIR/keys.env"; set +a
 
+[[ "$GOAT_BACKEND" == anvil ]] || die "STARK deployment requires local anvil"
+"$FORGE" build >/dev/null
+"$ROOT/contracts-local/check-abi.sh" "$FORGE_DIR/out/GatewayLocal.sol/GatewayLocal.json"
 need_goat_funder || die "no GOAT funder key"
 CID=$(cast chain-id --rpc-url "$RPC") || die "cannot reach the GOAT chain ($GOAT_BACKEND) at $RPC"
 [ "$CID" = "$ANVIL_CHAIN_ID" ] || die "GOAT chain id is $CID, expected ANVIL_CHAIN_ID=$ANVIL_CHAIN_ID"

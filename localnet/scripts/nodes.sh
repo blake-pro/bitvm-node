@@ -56,13 +56,10 @@ start_one() {
   local logdir="$LOGS_DIR/nodes/$role"; mkdir -p "$logdir"
   local log="$logdir/$(date -u +%Y%m%dT%H%M%SZ).log"
   : > "$log"; ln -sfn "$log" "$logdir/current"; ln -sfn "$role/current" "$LOGS_DIR/nodes/$role.log"
-  # MOCK_* + RUST_LOG come from the sourced localnet.env (process env wins over .env),
-  # so tuning localnet.env + restart applies without regenerating .env.
-  # run/tuning.env (written by the e2e suite, e2e/lib.sh set_tuning) overrides single MOCK_* knobs;
   # run/overrides/<role>.env (written by scripts/chaos.sh attach) is sourced LAST so a
   # single role can be pointed at the fault proxies.
   ( cd "$NODES_DIR/$role"
-    if [[ -f "$RUN_DIR/tuning.env" ]]; then set -a; source "$RUN_DIR/tuning.env"; set +a; fi
+    if [[ $role != operator_0 ]]; then unset STARK_OPERATOR_PROOF_DIR; fi
     if [[ -f "$RUN_DIR/overrides/$role.env" ]]; then set -a; source "$RUN_DIR/overrides/$role.env"; set +a; fi
     # shellcheck disable=SC2086
     nohup "$NODE_BIN" \

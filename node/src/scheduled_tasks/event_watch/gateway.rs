@@ -654,7 +654,10 @@ async fn handle_withdraw_disproved_events<'a>(
                 height: event.block_number.parse::<i64>()?,
                 is_local: false,
                 processing_status: GoatTxProcessingStatus::Pending.to_string(),
-                extra: None,
+                extra: Some(serde_json::to_string(&(
+                    event.disprove_tx_type,
+                    &event.challenge_finish_txid,
+                ))?),
                 created_at: current_time_secs(),
             })
             .await?;

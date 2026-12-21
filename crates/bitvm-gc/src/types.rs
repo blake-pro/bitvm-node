@@ -6,17 +6,12 @@ use bitcoin::{
     taproot::LeafVersion,
 };
 use goat::{
-    assert_scripts::{
-        INPUT_WIRE_NUM, LabelHash, OperatorAssertPublicKey, OperatorCommitPubinPublicKey, WireHash,
-    },
+    assert_scripts::{LabelHash, OperatorCommitPubinPublicKey},
     connectors::{
-        assert_connectors::{ProverConnector, VerifierConnector},
         base::TaprootConnector,
         connector_0::Connector0,
         connector_a::ConnectorA,
         connector_b::ConnectorB,
-        connector_c::ConnectorC,
-        connector_d::ConnectorD,
         connector_e::ConnectorE,
         connector_f::ConnectorF,
         connector_z::ConnectorZ,
@@ -28,7 +23,6 @@ use goat::{
     constants::TimelockConfig,
     contexts::{base::BaseContext, committee::CommitteeContext, operator::OperatorContext},
     transactions::{
-        assert::{DisproveTransaction, OperatorAssertTransaction, VerifierAssertTransaction},
         base::*,
         challenge::ChallengeTransaction,
         kickoff::KickoffTransaction,
@@ -97,24 +91,21 @@ pub struct BitvmGcGraphParameters {
     pub graph_nonce: u64,
     pub challenge_amount: Amount,
     pub operator_pubkey: PublicKey,
-    #[serde(with = "BigArray")]
-    pub operator_assert_wots_pubkey: OperatorAssertPublicKey,
+    pub genesis: [u8; 32],
+    pub gateway: [u8; 20],
     #[serde(with = "BigArray")]
     pub operator_commit_pubin_wots_pubkey: OperatorCommitPubinPublicKey,
     #[serde(with = "node_serializer::address")]
     pub operator_receive_address: Address,
     pub watchtower_pubkeys: Vec<XOnlyPublicKey>,
     pub watchtower_ack_hashlocks: Vec<LabelHash>,
-    pub pubin_disprove_constant: [u8; 32],
     pub gc_data: Vec<BitvmGcCircuitData>,
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq, Clone)]
 pub struct BitvmGcCircuitData {
     pub verifier_pubkey: PublicKey,
-    pub final_msg_hashlocks: Vec<LabelHash>,
-    #[serde(with = "BigArray")]
-    pub wire_hashes: [WireHash; INPUT_WIRE_NUM],
+    pub manifest: crate::stark_gc::validity_proof::Manifest,
 }
 
 /// Fallible aggregation for untrusted committee lists. musig2 panics on an empty list.
@@ -332,13 +323,26 @@ impl BitvmGcGraphParameters {
             self.watchtower_pubkeys.len() == self.watchtower_ack_hashlocks.len(),
             "watchtower hashlock count mismatch"
         );
-        anyhow::ensure!(!self.gc_data.is_empty(), "verifier slots are empty");
-        for data in &self.gc_data {
-            anyhow::ensure!(
-                data.final_msg_hashlocks.len() == crate::babe_adapter::BABE_M_CC,
-                "verifier final message hashlock count mismatch"
-            );
-        }
+        let [slot] = self.gc_data.as_slice() else { anyhow::bail!("expected one STARK verifier") };
+        let m = &slot.manifest;
+        let net = std::env::var("BITCOIN_NETWORK")?;
+        let g = crate::stark_gc::Graph::new(
+            Some(&net),
+            self.network(),
+            self.graph_id,
+            self.operator_pubkey,
+            &[slot.verifier_pubkey],
+            m.statement.graph.circuit(),
+        )?;
+        m.check(Some(&net), &g, m.statement.layout)?;
+        crate::stark_gc::publication::kickoff_budget(
+            m.statement.layout,
+            self.watchtower_pubkeys.len(),
+        )?;
+        anyhow::ensure!(
+            self.timelock_config == crate::timelocks::default_timelock_config(self.network()),
+            "unexpected STARK locks"
+        );
         let prep = &self.prekickoff_parameters;
         anyhow::ensure!(
             prep.replenish_fee_inputs.len() == prep.replenish_fee_prev_outs.len(),
@@ -408,27 +412,6 @@ impl BitvmGcGraphParameters {
 
     pub fn connector_b(&self) -> ConnectorB {
         ConnectorB::new(self.network(), &self.operator_taproot_public_key())
-    }
-
-    pub fn connector_c(&self) -> ConnectorC {
-        ConnectorC::new(
-            self.network(),
-            &self.n_of_n_taproot_public_key(),
-            &self.operator_assert_wots_pubkey,
-        )
-    }
-
-    pub fn connector_d(&self) -> ConnectorD {
-        ConnectorD::new(
-            self.network(),
-            &self.operator_taproot_public_key(),
-            &self.n_of_n_taproot_public_key(),
-            &self.operator_commit_pubin_wots_pubkey,
-            &self.operator_assert_wots_pubkey,
-            &self.pubin_disprove_constant,
-            &self.watchtower_ack_hashlocks,
-            &self.timelock_config,
-        )
     }
 
     pub fn connector_e(&self) -> ConnectorE {
@@ -510,60 +493,6 @@ impl BitvmGcGraphParameters {
             .collect()
     }
 
-    pub fn verifier_connector(&self, verifier_index: usize) -> Result<VerifierConnector> {
-        let gc_data = self
-            .gc_data
-            .get(verifier_index)
-            .ok_or_else(|| anyhow::anyhow!("invalid verifier index {verifier_index}"))?;
-        Ok(VerifierConnector::new(
-            self.network(),
-            &self.n_of_n_taproot_public_key(),
-            &self.operator_assert_wots_pubkey,
-            gc_data.wire_hashes.clone(),
-        ))
-    }
-
-    pub fn verifier_connectors(&self) -> Vec<VerifierConnector> {
-        self.gc_data
-            .iter()
-            .map(|data| {
-                VerifierConnector::new(
-                    self.network(),
-                    &self.n_of_n_taproot_public_key(),
-                    &self.operator_assert_wots_pubkey,
-                    data.wire_hashes.clone(),
-                )
-            })
-            .collect()
-    }
-
-    pub fn prover_connector(&self, verifier_index: usize) -> Result<ProverConnector> {
-        let gc_data = self
-            .gc_data
-            .get(verifier_index)
-            .ok_or_else(|| anyhow::anyhow!("invalid verifier index {verifier_index}"))?;
-        Ok(ProverConnector::new(
-            self.network(),
-            self.n_of_n_taproot_public_key(),
-            gc_data.final_msg_hashlocks.clone(),
-            &self.timelock_config,
-        ))
-    }
-
-    pub fn prover_connectors(&self) -> Vec<ProverConnector> {
-        self.gc_data
-            .iter()
-            .map(|data| {
-                ProverConnector::new(
-                    self.network(),
-                    self.n_of_n_taproot_public_key(),
-                    data.final_msg_hashlocks.clone(),
-                    &self.timelock_config,
-                )
-            })
-            .collect()
-    }
-
     pub fn validate_timelock_config(&self) -> Result<()> {
         validate_timelock_config(self.network(), &self.timelock_config)
     }
@@ -599,7 +528,7 @@ impl BitvmGcGraphParameters {
     }
 }
 
-#[derive(Serialize, Deserialize, PartialEq, Eq, Clone)]
+#[derive(Clone)]
 pub struct BitvmGcGraph {
     pub(crate) operator_pre_signed: bool,
     pub(crate) committee_pre_signed: bool,
@@ -619,9 +548,8 @@ pub struct BitvmGcGraph {
     pub watchtower_challenge_timeouts: Vec<WatchtowerChallengeTimeoutTransaction>,
     pub operator_challenge_nacks: Vec<OperatorChallengeNackTransaction>,
     pub operator_commit_timeout: OperatorCommitTimeoutTransaction,
-    pub operator_assert: OperatorAssertTransaction,
-    pub verifier_asserts: Vec<VerifierAssertTransaction>,
-    pub disproves: Vec<DisproveTransaction>,
+    pub publication: crate::stark_gc::publication::Publication,
+    pub assert_sigs: Vec<bitcoin::taproot::Signature>,
     pub take2: Take2Transaction,
 }
 
@@ -662,12 +590,6 @@ impl BitvmGcGraph {
     pub fn connector_b(&self) -> ConnectorB {
         self.parameters.connector_b()
     }
-    pub fn connector_c(&self) -> ConnectorC {
-        self.parameters.connector_c()
-    }
-    pub fn connector_d(&self) -> ConnectorD {
-        self.parameters.connector_d()
-    }
     pub fn connector_e(&self) -> ConnectorE {
         self.parameters.connector_e()
     }
@@ -691,18 +613,6 @@ impl BitvmGcGraph {
     }
     pub fn watchtower_challenge_connectors(&self) -> Vec<WatchtowerChallengeConnector> {
         self.parameters.watchtower_challenge_connectors()
-    }
-    pub fn verifier_connector(&self, verifier_index: usize) -> Result<VerifierConnector> {
-        self.parameters.verifier_connector(verifier_index)
-    }
-    pub fn verifier_connectors(&self) -> Vec<VerifierConnector> {
-        self.parameters.verifier_connectors()
-    }
-    pub fn prover_connector(&self, verifier_index: usize) -> Result<ProverConnector> {
-        self.parameters.prover_connector(verifier_index)
-    }
-    pub fn prover_connectors(&self) -> Vec<ProverConnector> {
-        self.parameters.prover_connectors()
     }
     pub fn to_simplified(&self) -> Result<SimplifiedBitvmGcGraph> {
         fn extract_sig_from_witness(witness: &Witness) -> Result<bitcoin::taproot::Signature> {
@@ -742,11 +652,6 @@ impl BitvmGcGraph {
                 extract_sig_from_witness(&self.operator_commit_timeout.tx().input[0].witness)?,
                 extract_sig_from_witness(&self.operator_commit_timeout.tx().input[1].witness)?,
             ];
-            let mut disprove = Vec::new();
-            for disprove_tx in &self.disproves {
-                disprove.push(extract_sig_from_witness(&disprove_tx.tx().input[0].witness)?);
-                disprove.push(extract_sig_from_witness(&disprove_tx.tx().input[1].witness)?);
-            }
             let force_skip_kickoff =
                 vec![extract_sig_from_witness(&self.force_skip_kickoff.tx().input[1].witness)?];
             let quick_challenge =
@@ -758,7 +663,7 @@ impl BitvmGcGraph {
                 watchtower_challenge_timeout,
                 operator_challenge_nack,
                 operator_commit_timeout,
-                disprove,
+                publication: self.assert_sigs.clone(),
                 force_skip_kickoff,
                 quick_challenge,
             })
@@ -898,6 +803,7 @@ mod admission_tests {
     use super::*;
     use crate as bitvm_lib;
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/admission.rs"));
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/isolate.rs"));
 
     #[test]
     fn malformed_instances_return_errors_instead_of_panicking_in_both_builders() {
@@ -951,6 +857,9 @@ mod admission_tests {
 
     #[test]
     fn direct_committee_verification_rejects_empty_keys_without_panic() {
+        if isolate() {
+            return;
+        }
         let mut graph =
             crate::operator::generate_bitvm_graph(admission_parameters(Network::Regtest, 1))
                 .unwrap();

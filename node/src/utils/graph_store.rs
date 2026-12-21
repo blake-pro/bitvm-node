@@ -94,17 +94,18 @@ fn convert_graph(
         watchtower_challenge_init_txid: Some(
             bitvm_graph.watchtower_challenge_init.finalize().compute_txid().into(),
         ),
-        operator_assert_txid: Some(bitvm_graph.operator_assert.finalize().compute_txid().into()),
-        verifier_assert_txids: bitvm_graph
-            .verifier_asserts
+        assert_funding_txid: Some(bitvm_graph.publication.unsigned_funding().compute_txid().into()),
+        assert_reveal_txids: bitvm_graph
+            .publication
+            .reveals
             .iter()
-            .map(|tx| tx.finalize().compute_txid().into())
+            .map(|tx| tx.unsigned().compute_txid().into())
             .collect(),
-        disprove_txids: bitvm_graph
-            .disproves
-            .iter()
-            .map(|tx| tx.finalize().compute_txid().into())
-            .collect(),
+        assert_complete_txid: Some(
+            bitvm_graph.publication.complete.unsigned().compute_txid().into(),
+        ),
+        assert_timeout_txid: Some(bitvm_graph.publication.timeout.unsigned().compute_txid().into()),
+        disprove_txid: None,
         watchtower_challenge_timeout_txids: bitvm_graph
             .watchtower_challenge_timeouts
             .iter()

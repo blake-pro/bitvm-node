@@ -4,13 +4,8 @@
 #   e2e/run.sh --list
 #   e2e/run.sh pegin_happy pegout_happy challenge_take2
 #   e2e/run.sh --stop-on-fail ...
-# Env: E2E_CASE_TIMEOUT (seconds per case, default 1200), E2E_DELAY_TIER=fast|default (mock delays applied to the
-# nodes + proof builder for the run through run/tuning.env, default fast = 2 s GC / 5 s proof; localnet.env keeps the
-# manual 15/30 s), E2E_POLL_SECS (default 2).
-# Each case: fresh scratch (run/e2e), pre-check (nodes ready, no chaos injection, operator stake, snapshot of the
-# Failed jobs), the flow, post-check (engine clean on every node and no new Failed job, chaos status empty). run/tuning.env
-# is saved before every case and restored after it on every path (pass, fail, timeout, interrupt); a restore that
-# had to change something restarts the nodes and is noted in the report. Results in $LOCALNET_DATA/results/<run>/: <case>.log, report.md, report.json, logs.tar.gz
+# Env: E2E_CASE_TIMEOUT (seconds per case, default 1200), E2E_POLL_SECS (default 2).
+# Results in $LOCALNET_DATA/results/<run>/
 # (every node/support log written during the run); results/latest -> newest run. Exit code 0 only when nothing failed
 # (a SKIP is not a failure). E2E_STOP_AFTER=1 (default) stops the whole localnet, infra included, when the run
 # exits for any reason (scripts/down.sh infra; data kept, scripts/up.sh brings it back); 0 leaves it running.
@@ -19,9 +14,9 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 source "$ROOT/e2e/lib.sh" >/dev/null 2>&1
 E="$ROOT/e2e"; CHAOS="$ROOT/scripts/chaos.sh"
 CASE_TIMEOUT=${E2E_CASE_TIMEOUT:-1200}
-TIER=${E2E_DELAY_TIER:-fast}
+TIER=stark
 RUN_ID=$(date -u +%Y%m%dT%H%M%SZ); RUN="$RESULTS_DIR/$RUN_ID"; mkdir -p "$RUN"; touch "$RUN/.start"
-CASES_ALL=(pegin_happy pegout_happy challenge_take2 dispute_disprove backtoback pegin_restart_committee0 pegin_restart_operator pegin_restart_verifier
+CASES_ALL=(pegin_happy pegout_happy challenge_take2 backtoback pegin_restart_committee0 pegin_restart_operator pegin_restart_verifier
            goat_timeout_at_kickoff subgraph_latency proof_builder_blackhole p2p_isolate_operator boot_with_goat_down)
 STOP_ON_FAIL=0; CASES=()
 for a in "$@"; do case $a in --list) printf '%s\n' "${CASES_ALL[@]}"; exit 0;; --stop-on-fail) STOP_ON_FAIL=1;; *) CASES+=("$a");; esac; done
@@ -33,19 +28,13 @@ need_graph() { local g; g=$(next_posted_graph) || return 1; if [[ -z $g ]]; then
 case_pegin_happy() { "$E/flows/pegin.sh"; }
 case_pegout_happy() { local g; g=$(need_graph) || return 1; "$E/flows/pegout.sh" "$g"; }
 case_challenge_take2() { local g; g=$(need_graph) || return 1; "$E/flows/challenge.sh" "$g" valid; }
-case_dispute_disprove() { local g rc; g=$(need_graph) || return 1; set_verdict always-invalid; "$E/flows/challenge.sh" "$g" invalid; rc=$?; set_verdict valid; return $rc; }
 case_backtoback() { "$E/flows/backtoback.sh"; }
 case_pegin_restart_committee0() { "$E/flows/pegin-restart.sh" committee_0; }
 case_pegin_restart_operator() { "$E/flows/pegin-restart.sh" operator_0; }
-case_pegin_restart_verifier() { # a 20 s solder keeps the verifier's ceremony job running long enough to be caught
-  local rc before; before=$(tuning_get MOCK_GC_SOLDER_DELAY_SECS); set_tuning MOCK_GC_SOLDER_DELAY_SECS 20; NODES_SH restart verifier_0 >/dev/null 2>&1
-  if wait_ready 300; then RESTART_ON_ACTION=verifier_solder "$E/flows/pegin-restart.sh" verifier_0; rc=$?; else rc=1; fi
-  set_tuning MOCK_GC_SOLDER_DELAY_SECS "$before"; NODES_SH restart verifier_0 >/dev/null 2>&1; return $rc; }
+case_pegin_restart_verifier() { RESTART_ON_ACTION=verifier_validate_graph "$E/flows/pegin-restart.sh" verifier_0; }
 case_goat_timeout_at_kickoff() { local g; g=$(need_graph) || return 1; "$E/scenarios/N2.sh" "$g"; }
 case_subgraph_latency() { "$E/scenarios/N9.sh"; }
-case_proof_builder_blackhole() { # the challenge flow times out while the proof is black-holed; the case passes when the graph settles in Take-2 afterwards
-  local g; g=$(need_graph) || return 1; "$E/scenarios/N10.sh" "$g" || return 1; wait_log operator_0 "Prover-Assert broadcast.*$g\|$g.*Prover-Assert broadcast" 600 || return 1
-  [[ -n "$(mempool)" ]] && mine 1; "$E/flows/take2.sh" "$g"; }
+case_proof_builder_blackhole() { local g; g=$(need_graph) || return 1; "$E/scenarios/N10.sh" "$g"; }
 case_p2p_isolate_operator() { "$E/scenarios/P2.sh" && [[ "$(all_inst "$(cat "$E2E_RUN/inst.txt")")" == *"watchtower_0=RelayerL2Minted"* ]]; }
 case_boot_with_goat_down() { "$E/scenarios/R2.sh" watchtower_0 && wait_ready 180; }
 
@@ -60,26 +49,9 @@ precheck() { local st; engine_snapshot || return 1; "$CHAOS" reset >/dev/null 2>
 postcheck() { local ok=0 st; engine_clean || { echo "  engine not clean"; ok=1; }; st=$("$CHAOS" status 2>/dev/null)
   grep -qE 'faults: none|proxy: DOWN' <<<"$st" || { echo "  chaos faults left"; ok=1; }; grep -q 'rules: 0' <<<"$st" || { echo "  iptables rules left"; ok=1; }; return $ok; }
 
-# ---- delay tier: written to run/tuning.env, applied by restarting the nodes + proof builder ----
-TIER_VARS=(MOCK_GC_SETUP_DELAY_SECS MOCK_GC_SOLDER_DELAY_SECS MOCK_GC_VERIFY_DELAY_SECS MOCK_PROOF_OPERATOR_DELAY_SECS MOCK_PROOF_WATCHTOWER_DELAY_SECS)
-tier_values() { case $1 in fast) echo "2 2 2 5 5";; default) echo "$MOCK_GC_SETUP_DELAY_SECS $MOCK_GC_SOLDER_DELAY_SECS $MOCK_GC_VERIFY_DELAY_SECS $MOCK_PROOF_OPERATOR_DELAY_SECS $MOCK_PROOF_WATCHTOWER_DELAY_SECS";; *) echo "unknown E2E_DELAY_TIER $1" >&2; exit 2;; esac; }
-apply_tier() { # $1 tier -> 0 when something changed (callers restart)
-  local want i changed=0; read -ra want <<<"$(tier_values "$1")"
-  for i in "${!TIER_VARS[@]}"; do [[ "$(tuning_get "${TIER_VARS[$i]}")" == "${want[$i]}" ]] || { set_tuning "${TIER_VARS[$i]}" "${want[$i]}"; changed=1; }; done
-  (( changed )) || return 1; return 0; }
-restart_all() { "$ROOT/scripts/proof-builder.sh" stop >/dev/null 2>&1; "$ROOT/scripts/proof-builder.sh" start >/dev/null 2>&1; NODES_SH restart >/dev/null 2>&1; }
-
-# ---- run/tuning.env around each case: saved before, restored after on every path ----
-tuning_save() { sort "$RUN_DIR/tuning.env" 2>/dev/null > "$RUN/.tuning-before" || :; }
-tuning_restore() { # prints a note when something had to be restored; nonzero when the restore itself failed
-  local now; now=$(sort "$RUN_DIR/tuning.env" 2>/dev/null)
-  [[ "$now" == "$(cat "$RUN/.tuning-before" 2>/dev/null)" ]] && return 0
-  echo "tuning restored: $(diff <(echo "$now") "$RUN/.tuning-before" | grep '^[<>]' | tr '\n' ' ')"
-  cp "$RUN/.tuning-before" "$RUN_DIR/tuning.env" || return 1
-  restart_all; wait_ready 300 >/dev/null || { echo "nodes not ready after the tuning restore"; return 1; }; }
 CASE_PID=""
 on_interrupt() { [[ -n $CASE_PID ]] && kill -TERM $(descendants "$CASE_PID") "$CASE_PID" 2>/dev/null
-  [[ -f "$RUN/.tuning-before" ]] && tuning_restore >/dev/null 2>&1; "$CHAOS" reset >/dev/null 2>&1; echo "interrupted" >&2; exit 130; }
+  "$CHAOS" reset >/dev/null 2>&1; echo "interrupted" >&2; exit 130; }
 trap on_interrupt INT TERM
 stop_after() { [[ "${E2E_STOP_AFTER:-1}" == 1 ]] || return 0
   echo "stopping the localnet (E2E_STOP_AFTER=0 keeps it running)"; "$ROOT/scripts/down.sh" infra >/dev/null 2>&1 || echo "down.sh infra failed" >&2; }
@@ -104,7 +76,6 @@ run_case() { # $1 case $2 log -> rc (124 = timeout)
 
 BUILD=$(git -C "$REPO_ROOT" log --oneline -1 2>/dev/null || echo "?")
 T_RUN0=$(date +%s)
-if apply_tier "$TIER"; then echo "applying the $TIER delay tier (restart nodes + proof builder)"; restart_all; wait_ready 300 || echo "WARN: nodes not ready after the tier restart"; fi
 printf '# e2e run %s\n\nbuild: %s  tier: %s  case timeout: %ss\n\n| case | result | duration | notes |\n|---|---|---|---|\n' "$RUN_ID" "$BUILD" "$TIER" "$CASE_TIMEOUT" > "$RUN/report.md"
 : > "$RUN/cases.tsv"
 pass=0; fail=0; skip=0
@@ -114,12 +85,9 @@ for c in "${CASES[@]}"; do
   if needs_sudo "$c" && ! sudo -n true 2>/dev/null; then
     res=SKIP; rc=0; prc=0; post=""; note="needs passwordless sudo (iptables)"; skip=$((skip+1)); echo "$note" > "$RUN/$c.log"
   else
-    tuning_save
     run_case "$c" "$RUN/$c.log"; rc=$?
     if (( rc == 124 )); then "$CHAOS" reset >/dev/null 2>&1; NODES_SH start >/dev/null 2>&1; fi
-    tnote=$(tuning_restore 2>&1); trc=$?
     post=$(postcheck 2>&1); prc=$?
-    [[ -n $tnote ]] && post="$post${post:+;}$tnote"; (( trc != 0 )) && prc=1
     note=$(grep -oE 'instance=[0-9a-f-]{8}|graph=[0-9a-f-]{8}|TIMEOUT[^|]{0,60}' "$RUN/$c.log" | sort -u | tr '\n' ' ' | cut -c1-120)
     if (( rc == 0 && prc == 0 )); then res=PASS; pass=$((pass+1)); else res=FAIL; fail=$((fail+1)); fi
   fi
@@ -130,9 +98,6 @@ for c in "${CASES[@]}"; do
   echo "    $res in ${dur}s rc=$rc post=$prc $note"
   if [[ $res == FAIL ]] && (( STOP_ON_FAIL )); then break; fi
 done
-if [[ $TIER != default ]]; then
-  if apply_tier default; then echo "restoring the default delay tier (restart nodes + proof builder)"; restart_all; fi
-fi
 TOTAL=$(( $(date +%s) - T_RUN0 ))
 printf '\n%d passed, %d failed, %d skipped. tip %s. total %dm%02ds.\n' "$pass" "$fail" "$skip" "$(tip)" $((TOTAL/60)) $((TOTAL%60)) >> "$RUN/report.md"
 python3 - "$RUN" "$RUN_ID" "$BUILD" "$TIER" "$CASE_TIMEOUT" "$T_RUN0" "$TOTAL" "$pass" "$fail" "$skip" <<'PY'

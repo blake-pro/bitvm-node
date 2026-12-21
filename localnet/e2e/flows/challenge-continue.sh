@@ -16,7 +16,7 @@ wait_mempool 60 || exit 1
 mine 1
 wait_log operator_0 "$gid.*Watchtower-Challenge-Init broadcast\|Watchtower-Challenge-Init broadcast.*$gid" 240 || { engine_summary; exit 1; }
 wait_mempool 60 || exit 1
-mine 1; W=$(tip); log "WCI confirmed at W=$W; holding for the watchtower proof (30 s)"
+mine 1; W=$(tip); log "WCI confirmed at W=$W; waiting for the Watchtower proof"
 wait_log watchtower_0 "$gid.*Watchtower-Challenge broadcast\|Watchtower-Challenge broadcast.*$gid" 300 || { engine_summary; exit 1; }
 wait_mempool 60 || exit 1
 mine 1
@@ -30,13 +30,16 @@ mine 1; log "tip $(tip) = W+3"
 wait_log operator_0 "$gid.*Operator-Commit-Pubin broadcast\|Operator-Commit-Pubin broadcast.*$gid" 240 || { engine_summary; NODES_SH start verifier_0 >/dev/null 2>&1; exit 1; }
 wait_mempool 60 || exit 1
 mine 1
-NODES_SH start verifier_0 >/dev/null 2>&1; log "verifier_0 restarted (verdict: $(current_verdict))"
-log "waiting for the operator proof (30 s) and the assert"
-wait_log operator_0 "$gid.*Prover-Assert broadcast\|Prover-Assert broadcast.*$gid" 300 || { engine_summary; exit 1; }
-wait_mempool 60 || exit 1
-mine 1; A=$(tip); log "assert confirmed at A=$A"
-if [[ $MODE == valid ]]; then
-  wait_log verifier_0 "operator assert proof is valid" 240 || { engine_summary; exit 1; }
+NODES_SH start verifier_0 >/dev/null 2>&1
+wait_log operator_0 "$gid.*Reveal batch broadcast" 900 || { engine_summary; exit 1; }
+# Each block can include only part of the Reveal set.
+for i in $(seq 1 10); do
+  [[ -n "$(mempool)" ]] || break
+  mine 1
+done
+wait_log operator_0 "$gid.*Complete broadcast" 300 || { engine_summary; exit 1; }
+mine 1
+  wait_log verifier_0 "$gid.*valid proof and matching public inputs\|valid proof and matching public inputs.*$gid" 240 || { engine_summary; exit 1; }
   for i in $(seq 1 15); do
     if fresh_log operator_0 | grep -q "Take-2 broadcast"; then break; fi
     sleep 20; mine 1
@@ -46,20 +49,5 @@ if [[ $MODE == valid ]]; then
   wait_all graph "$gid" OperatorTake2 180 || exit 1
   mine 1
   wait_log committee_0 "$gid.*finishWithdrawUnhappyPath sent\|finishWithdrawUnhappyPath sent.*$gid" 240 || { engine_summary; exit 1; }
-else
-  wait_log verifier_0 "ChallengeAssert broadcast\|Verifier-Assert broadcast\|verifier assert broadcast\|verifier connector spent by unconfirmed" 300 || { engine_summary; exit 1; }
-  wait_mempool 60 || exit 1
-  mine 1; log "ChallengeAssert confirmed at $(tip); the operator cannot answer under always-invalid"
-  sleep 30
-  for i in $(seq 1 8); do
-    if [[ "$(all_graph "$gid") " == *"verifier_0=Disprove "* ]]; then break; fi
-    mine 1; sleep 25
-  done
-  wait_any graph "$gid" Disprove 120 || { engine_summary; exit 1; }
-  [[ -n "$(mempool)" ]] && mine 1
-  wait_all graph "$gid" Disprove 180 || exit 1
-  mine 1
-  wait_log committee_0 "$gid.*finishWithdrawDisproved sent\|finishWithdrawDisproved sent.*$gid" 240 || { engine_summary; exit 1; }
-fi
 engine_summary
 log "CHALLENGE FLOW ($MODE) DONE graph=$gid tip=$(tip)"

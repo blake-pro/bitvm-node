@@ -18,9 +18,9 @@ use crate::utils::{
 use bitcoin::{OutPoint, Txid};
 use bitvm_lib::actors::Actor;
 use bitvm_lib::timelocks::{
-    connector_f_timelock_blocks, disprove_timelock_blocks, operator_ack_timelock_blocks,
-    operator_commit_timelock_blocks, take1_timelock_blocks, take2_timelock_blocks,
-    validate_timelock_config, watchtower_challenge_timelock_blocks,
+    connector_f_timelock_blocks, operator_ack_timelock_blocks, operator_commit_timelock_blocks,
+    take1_timelock_blocks, take2_timelock_blocks, validate_timelock_config,
+    watchtower_challenge_timelock_blocks,
 };
 use bitvm_lib::types::BitvmGcGraph;
 use client::btc_chain::BTCClient;
@@ -36,7 +36,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 use store::localdb::{GraphQuery, LocalDB, StorageProcessor};
 use store::{Graph, GraphBtcTxVoutMonitor, GraphStatus, InstanceBridgeInStatus, SerializableTxid};
-use strum::{Display, EnumString};
+
 use tracing::{debug, trace, warn};
 use uuid::Uuid;
 
@@ -53,24 +53,12 @@ const OBSOLETED_FULL_SCAN_EVERY: i64 = 16;
 
 const MONITOR_KICKOFF: &str = "kickoff";
 const MONITOR_WATCHTOWER_INIT: &str = "watchtower_init";
-const MONITOR_PROVER_ASSERT: &str = "prover_assert";
-const MONITOR_VERIFIER_ASSERT: &str = "verifier_assert";
-
-#[derive(
-    Copy, Clone, Debug, Serialize, Deserialize, Default, Eq, PartialEq, Display, EnumString,
-)]
-pub enum VerifierChallengeStatus {
-    #[default]
-    None,
-    VerifierAsserted,
-    ProverAnswered,
-    Disproved,
-}
-
+const MONITOR_COMPLETE: &str = "assert_complete";
+const MONITOR_FUNDING: &str = "assert_funding";
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Default)]
 pub struct ChallengeSubStatus {
     pub watchtower_challenge_status: Vec<bool>, // true for challenge connector spend
-    pub verifier_challenge_status: Vec<VerifierChallengeStatus>,
+    pub funding_confirmed: bool,
     pub disprove_type: Option<DisproveTxType>,
     pub disprove_index: i32,
 }
@@ -129,6 +117,7 @@ fn monitored_statuses() -> Vec<String> {
         PreKickoff,
         OperatorKickOff,
         Challenge,
+        Disprove,
         Obsoleted,
     ]
     .iter()
@@ -439,6 +428,18 @@ pub async fn gather_chain_scan(
     } else {
         None
     };
+    // Never reopen an adjudicated withdrawal when its Bitcoin proof disconnects.
+    let mut chain = chain;
+    if matches!(status, GraphStatus::Challenge | GraphStatus::Disprove)
+        && chain.status != status
+        && matches!(
+            goat_client.gateway_get_withdraw_data(&row.graph_id).await?.status,
+            client::goat_chain::WithdrawStatus::Disproved
+        )
+    {
+        chain.status = GraphStatus::Disprove;
+        chain.disprove = None;
+    }
     let mut signals = stage_signals(&chain);
     match chain.status {
         GraphStatus::OperatorKickOff => {
@@ -616,18 +617,18 @@ async fn confirmed_monitor(
         let mut storage = local_db.acquire().await?;
         storage.find_graph_btc_tx_vout_monitor(&graph_id, &txid_serial).await?
     };
-    if let Some(existing) = existing
-        && existing.height > 0
-        && existing.vout_len > 0
-    {
-        return Ok(Some(existing));
-    }
     let Some(tx_info) = btc_client.get_tx_info(&txid).await? else {
         return Ok(None);
     };
     let height = tx_info.status.block_height.unwrap_or_default() as i64;
-    if height <= 0 {
+    if !tx_info.status.confirmed || height <= 0 {
         return Ok(None);
+    }
+    if let Some(existing) = existing
+        && existing.height == height
+        && existing.vout_len > 0
+    {
+        return Ok(Some(existing));
     }
     let now = current_time_secs();
     let monitor = GraphBtcTxVoutMonitor {
@@ -688,8 +689,7 @@ async fn challenge_signals(
     height: i64,
 ) -> anyhow::Result<Vec<PegoutSignal>> {
     let mut signals = watchtower_flow(btc_client, local_db, row, timelocks, height).await?;
-    signals.extend(assert_flow(btc_client, local_db, row).await?);
-    signals.extend(wrongly_challenge_timeout(btc_client, local_db, row, timelocks, height).await?);
+    signals.extend(assert_flow(btc_client, local_db, row, height).await?);
     if take2_ready(btc_client, local_db, row, timelocks, height).await? {
         signals.push(PegoutSignal::Take2Ready);
     }
@@ -721,9 +721,7 @@ async fn watchtower_flow(
         return Ok(Vec::new());
     };
     let mut signals = vec![PegoutSignal::WatchtowerChallengeInitSent];
-    let watchtower_num = output_topology::watchtower_challenge_init::watchtower_num(
-        monitor.vout_len.max(0) as usize,
-    );
+    let watchtower_num = row.watchtower_challenge_timeout_txids.len();
     if watchtower_num == 0 {
         return Ok(signals);
     }
@@ -734,16 +732,7 @@ async fn watchtower_flow(
         output_topology::watchtower_challenge_init::connector_f(watchtower_num) as u64;
     let connector_e_spent = outpoint_spent_txid(btc_client, &wci_txid, connector_e).await?;
     let connector_f_spent = outpoint_spent_txid(btc_client, &wci_txid, connector_f).await?;
-    let commit_timeout_txid: Option<Txid> =
-        row.operator_commit_timeout_txid.clone().map(Into::into);
-    let commit_timed_out = matches!(
-        (connector_e_spent.as_ref(), commit_timeout_txid.as_ref()),
-        (Some(spent), Some(timeout)) if spent == timeout
-    );
-    let pubin_committed = connector_e_spent.is_some() && !commit_timed_out;
-
     let mut all_branches_confirmed = true;
-    let mut all_resolved = true;
     let mut timeout_ready = false;
     let mut nack_ready = Vec::new();
     for index in 0..watchtower_num {
@@ -769,28 +758,24 @@ async fn watchtower_flow(
         match watchtower_spent {
             Some(_) if !watchtower_confirmed => {
                 all_branches_confirmed = false;
-                all_resolved = false;
             }
             Some(_) if !timed_out => {
                 signals.push(PegoutSignal::WatchtowerChallengeSent { watchtower_index: index });
-                if !ack_confirmed {
-                    all_resolved = false;
-                    if connector_f_spent.is_none()
-                        && ack_spent.is_none()
-                        && is_timelock_ready(
-                            monitor.height,
-                            operator_ack_timelock_blocks(network, timelocks) as i64,
-                            height,
-                        )
-                    {
-                        nack_ready.push(index);
-                    }
+                if !ack_confirmed
+                    && connector_f_spent.is_none()
+                    && ack_spent.is_none()
+                    && is_timelock_ready(
+                        monitor.height,
+                        operator_ack_timelock_blocks(network, timelocks) as i64,
+                        height,
+                    )
+                {
+                    nack_ready.push(index);
                 }
             }
             Some(_) => {}
             None => {
                 all_branches_confirmed = false;
-                all_resolved = false;
                 if ack_spent.is_none()
                     && is_timelock_ready(
                         monitor.height,
@@ -824,103 +809,34 @@ async fn watchtower_flow(
     {
         signals.push(PegoutSignal::OperatorCommitPubinTimeout);
     }
-    if all_resolved
-        && pubin_committed
-        && let Some(assert_txid) = row.operator_assert_txid.clone()
-        && !btc_client.get_tx_status(&assert_txid.0).await?.confirmed
-    {
-        signals.push(PegoutSignal::AssertReady);
-    }
     Ok(signals)
 }
 
-/// Prover-Assert confirmed, and each Verifier-Assert confirmed after it.
 async fn assert_flow(
-    btc_client: &BTCClient,
-    local_db: &LocalDB,
+    btc: &BTCClient,
+    db: &LocalDB,
     row: &Graph,
-) -> anyhow::Result<Vec<PegoutSignal>> {
-    let Some(assert_txid) = row.operator_assert_txid.clone().map(Txid::from) else {
-        return Ok(Vec::new());
-    };
-    if confirmed_monitor(
-        btc_client,
-        local_db,
-        row.graph_id,
-        assert_txid,
-        MONITOR_PROVER_ASSERT.to_string(),
-    )
-    .await?
-    .is_none()
-    {
-        return Ok(Vec::new());
-    }
-    let mut signals = vec![PegoutSignal::AssertSent { assert_txid }];
-    for (verifier_index, txid) in row.verifier_assert_txids.iter().enumerate() {
-        let challenge_assert_txid: Txid = txid.clone().into();
-        if confirmed_monitor(
-            btc_client,
-            local_db,
-            row.graph_id,
-            challenge_assert_txid,
-            format!("{MONITOR_VERIFIER_ASSERT}_{verifier_index}"),
-        )
-        .await?
-        .is_some()
-        {
-            signals
-                .push(PegoutSignal::ChallengeAssertSent { challenge_assert_txid, verifier_index });
-        }
-    }
-    Ok(signals)
-}
-
-/// Every Verifier-Assert unanswered past `T2`: each of those verifiers may
-/// disprove, and each only acts on its own slot.
-async fn wrongly_challenge_timeout(
-    btc_client: &BTCClient,
-    local_db: &LocalDB,
-    row: &Graph,
-    timelocks: &TimelockConfig,
     height: i64,
 ) -> anyhow::Result<Vec<PegoutSignal>> {
-    let mut signals = Vec::new();
-    let Some(assert_txid) = row.operator_assert_txid.clone().map(Txid::from) else {
-        return Ok(signals);
+    let (Some(funding), Some(complete)) = (&row.assert_funding_txid, &row.assert_complete_txid)
+    else {
+        return Ok(vec![]);
     };
-    if row.verifier_assert_txids.is_empty() {
-        return Ok(signals);
+    let Some(monitor) =
+        confirmed_monitor(btc, db, row.graph_id, funding.0, MONITOR_FUNDING.into()).await?
+    else {
+        return Ok(vec![PegoutSignal::AssertReady]);
+    };
+    if btc.get_tx_status(&complete.0).await?.confirmed {
+        return Ok(vec![PegoutSignal::AssertSent { assert_txid: complete.0 }]);
     }
-    let connector_d =
-        output_topology::operator_assert::connector_d(row.verifier_assert_txids.len()) as u64;
-    // Confirmed spends only: an answer that is still in the mempool can be
-    // replaced, and the disprove job waits it out itself.
-    if outpoint_spent_confirmed(btc_client, &assert_txid, connector_d).await?.is_some() {
-        return Ok(signals);
-    }
-    let disprove_blocks = disprove_timelock_blocks(get_network(), timelocks) as i64;
-    for (index, txid) in row.verifier_assert_txids.iter().enumerate() {
-        let challenge_assert_txid: Txid = txid.clone().into();
-        if outpoint_spent_confirmed(btc_client, &challenge_assert_txid, 0).await?.is_some() {
-            continue;
-        }
-        let Some(monitor) = confirmed_monitor(
-            btc_client,
-            local_db,
-            row.graph_id,
-            challenge_assert_txid,
-            format!("{MONITOR_VERIFIER_ASSERT}_{index}"),
-        )
-        .await?
-        else {
-            continue;
-        };
-        if is_spendable_in_next_block(monitor.height, disprove_blocks, height) {
-            signals.push(PegoutSignal::WronglyChallengeTimeout {
-                challenge_assert_txid,
-                verifier_index: index,
-            });
-        }
+    let mut signals = vec![PegoutSignal::AssertReady];
+    if is_spendable_in_next_block(
+        monitor.height,
+        i64::from(bitvm_lib::stark_gc::publication::ASSERT_TIMEOUT_BLOCKS),
+        height,
+    ) {
+        signals.push(PegoutSignal::AssertTimeoutReady);
     }
     Ok(signals)
 }
@@ -937,12 +853,11 @@ async fn take2_ready(
     let (Some(kickoff_txid), Some(wci_txid), Some(assert_txid)) = (
         row.kickoff_txid.clone().map(Txid::from),
         row.watchtower_challenge_init_txid.clone().map(Txid::from),
-        row.operator_assert_txid.clone().map(Txid::from),
+        row.assert_complete_txid.clone().map(Txid::from),
     ) else {
         return Ok(false);
     };
-    let connector_d =
-        output_topology::operator_assert::connector_d(row.verifier_assert_txids.len()) as u64;
+    let connector_d = 0;
     let guardian = output_topology::kickoff::guardian_connector() as u64;
     if outpoint_spent_txid(btc_client, &assert_txid, connector_d).await?.is_some()
         || outpoint_spent_txid(btc_client, &kickoff_txid, guardian).await?.is_some()
@@ -955,7 +870,7 @@ async fn take2_ready(
         local_db,
         row.graph_id,
         assert_txid,
-        MONITOR_PROVER_ASSERT.to_string(),
+        MONITOR_COMPLETE.to_string(),
     )
     .await?
     else {
@@ -1006,6 +921,7 @@ mod tests {
         let row = Graph {
             graph_id: Uuid::new_v4(),
             watchtower_challenge_init_txid: Some(wci.into()),
+            watchtower_challenge_timeout_txids: vec![Txid::from_byte_array([3; 32]).into()],
             ..Default::default()
         };
         db.acquire()
@@ -1020,16 +936,6 @@ mod tests {
             })
             .await
             .unwrap();
-        let timelocks = bitvm_lib::timelocks::default_timelock_config(get_network());
-        let deadline = 100 + operator_commit_timelock_blocks(get_network(), &timelocks) as i64;
-        let scan = |height| watchtower_flow(&btc, &db, &row, &timelocks, height);
-        assert!(
-            !scan(deadline - 1).await.unwrap().contains(&PegoutSignal::OperatorCommitPubinTimeout)
-        );
-        let signals = scan(deadline).await.unwrap();
-        assert!(signals.contains(&PegoutSignal::OperatorCommitPubinTimeout));
-        assert!(!signals.contains(&PegoutSignal::OperatorCommitPubinReady));
-
         let mut tx = Tx {
             txid: spender,
             version: 2,
@@ -1046,6 +952,21 @@ mod tests {
                 block_time: None,
             },
         };
+        let mut parent = tx.clone();
+        parent.txid = wci;
+        parent.status.confirmed = true;
+        parent.status.block_height = Some(100);
+        mock.set_tx(wci, parent);
+        let timelocks = bitvm_lib::timelocks::default_timelock_config(get_network());
+        let deadline = 100 + operator_commit_timelock_blocks(get_network(), &timelocks) as i64;
+        let scan = |height| watchtower_flow(&btc, &db, &row, &timelocks, height);
+        assert!(
+            !scan(deadline - 1).await.unwrap().contains(&PegoutSignal::OperatorCommitPubinTimeout)
+        );
+        let signals = scan(deadline).await.unwrap();
+        assert!(signals.contains(&PegoutSignal::OperatorCommitPubinTimeout));
+        assert!(!signals.contains(&PegoutSignal::OperatorCommitPubinReady));
+
         mock.set_tx(spender, tx.clone());
         let spent = OutputStatus { spent: true, txid: Some(spender), vin: Some(0), status: None };
         for vout in [topology::connector_e(1), topology::connector_f(1)] {

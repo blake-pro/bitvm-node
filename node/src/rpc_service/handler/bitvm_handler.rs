@@ -1,5 +1,3 @@
-#[cfg(feature = "rpc-debug-endpoints")]
-use crate::aggregates::graph_pegout_jobs::broadcast_verifier_challenge_assert_tx;
 use crate::env::{
     GraphBtcTxName, get_goat_gateway_contract_from_env, get_node_goat_address, get_node_pubkey,
 };
@@ -488,9 +486,11 @@ pub async fn get_instances_overview(
 ///       "challenge_txid": null,
 ///       "take2_txid": null,
 ///       "watchtower_challenge_init_txid": null,
-///       "operator_assert_txid": null,
-///       "verifier_assert_txids": [],
-///       "disprove_txids": [],
+///       "assert_funding_txid": null,
+///       "assert_reveal_txids": [],
+///       "assert_complete_txid": null,
+///       "assert_timeout_txid": null,
+///       "disprove_txid": null,
 ///       "watchtower_challenge_timeout_txids": [],
 ///       "operator_challenge_nack_txids": [],
 ///       "operator_commit_timeout_txid": null,
@@ -587,9 +587,11 @@ pub async fn get_graph(
 ///         "challenge_txid": null,
 ///         "take2_txid": null,
 ///         "watchtower_challenge_init_txid": null,
-///         "operator_assert_txid": null,
-///         "verifier_assert_txids": [],
-///         "disprove_txids": [],
+///         "assert_funding_txid": null,
+///         "assert_reveal_txids": [],
+///         "assert_complete_txid": null,
+///         "assert_timeout_txid": null,
+///         "disprove_txid": null,
 ///         "watchtower_challenge_timeout_txids": [],
 ///         "operator_challenge_nack_txids": [],
 ///         "operator_commit_timeout_txid": null,
@@ -694,9 +696,11 @@ pub async fn get_graphs(
 ///     "challenge_txid": null,
 ///     "take2_txid": null,
 ///     "watchtower_challenge_init_txid": null,
-///     "operator_assert_txid": null,
-///     "verifier_assert_txids": [],
-///     "disprove_txids": [],
+///     "assert_funding_txid": null,
+///     "assert_reveal_txids": [],
+///     "assert_complete_txid": null,
+///     "assert_timeout_txid": null,
+///     "disprove_txid": null,
 ///     "watchtower_challenge_timeout_txids": [],
 ///     "operator_challenge_nack_txids": [],
 ///     "operator_commit_timeout_txid": null,
@@ -907,18 +911,35 @@ pub async fn get_graph_tx(
             GraphBtcTxName::WatchtowerChallengeInit => {
                 serialize_hex(bitvm_graph.watchtower_challenge_init.tx())
             }
-            GraphBtcTxName::OperatorAssert => serialize_hex(bitvm_graph.operator_assert.tx()),
-            GraphBtcTxName::VerifierAssert => {
-                let tx = bitvm_graph.verifier_asserts.get(tx_index).ok_or_else(|| {
-                    graph_tx_index_error(tx_name, tx_index, bitvm_graph.verifier_asserts.len())
-                })?;
-                serialize_hex(tx.tx())
+            GraphBtcTxName::AssertFunding => {
+                serialize_hex(bitvm_graph.publication.unsigned_funding())
+            }
+            GraphBtcTxName::AssertReveal => {
+                let reveals = &bitvm_graph.publication.reveals;
+                serialize_hex(
+                    reveals
+                        .get(tx_index)
+                        .ok_or_else(|| graph_tx_index_error(tx_name, tx_index, reveals.len()))?
+                        .unsigned(),
+                )
+            }
+            GraphBtcTxName::AssertComplete => {
+                serialize_hex(bitvm_graph.publication.complete.unsigned())
+            }
+            GraphBtcTxName::AssertTimeout => {
+                serialize_hex(bitvm_graph.publication.timeout.unsigned())
             }
             GraphBtcTxName::Disprove => {
-                let tx = bitvm_graph.disproves.get(tx_index).ok_or_else(|| {
-                    graph_tx_index_error(tx_name, tx_index, bitvm_graph.disproves.len())
-                })?;
-                serialize_hex(tx.tx())
+                let missing = || graph_tx_index_error(tx_name, tx_index, 0);
+                let id = graph.disprove_txid.filter(|_| tx_index == 0).ok_or_else(missing)?;
+                let tx = app_state
+                    .btc_client
+                    .get_tx(&id.0)
+                    .await
+                    .api_error("GET_GRAPH_TX_ERROR")?
+                    .filter(|tx| tx.compute_txid() == id.0)
+                    .ok_or_else(missing)?;
+                serialize_hex(&tx)
             }
             GraphBtcTxName::Take2 => serialize_hex(bitvm_graph.take2.tx()),
         };
@@ -982,9 +1003,11 @@ pub async fn get_graph_tx(
 ///   "take1": { "raw_data": "020000000001...", "progresses": [], "fail_reason": null },
 ///   "challenge": { "raw_data": "020000000001...", "progresses": [], "fail_reason": null },
 ///   "watchtower_challenge_init": { "raw_data": "020000000001...", "progresses": [], "fail_reason": null },
-///   "operator_assert": { "raw_data": "020000000001...", "progresses": [], "fail_reason": null },
-///   "verifier_asserts": [{ "raw_data": "020000000001...", "progresses": [], "fail_reason": null }],
-///   "disproves": [{ "raw_data": "020000000001...", "progresses": [], "fail_reason": null }],
+///   "assert_funding": { "raw_data": "020000000001...", "progresses": [], "fail_reason": null },
+///   "assert_reveals": [{ "raw_data": "020000000001...", "progresses": [], "fail_reason": null }],
+///   "assert_complete": { "raw_data": "020000000001...", "progresses": [], "fail_reason": null },
+///   "assert_timeout": { "raw_data": "020000000001...", "progresses": [], "fail_reason": null },
+///   "disprove": null,
 ///   "take2": { "raw_data": "020000000001...", "progresses": [], "fail_reason": null }
 /// }
 /// ```
@@ -1039,7 +1062,7 @@ pub async fn get_graph_txn(
 
         let (assert_progresses, assert_fail_reason) = get_graph_btc_tx_process_data(
             &mut storage_processor,
-            GraphBtcTxName::OperatorAssert,
+            GraphBtcTxName::AssertFunding,
             &graph,
         )
         .await
@@ -1079,19 +1102,33 @@ pub async fn get_graph_txn(
             ))
             .with_progresses(wt_progresses)
             .with_fail_reason(wt_fail_reason),
-            operator_assert: BtcTxData::new(serialize_hex(bitvm_graph.operator_assert.tx()))
-                .with_progresses(assert_progresses)
-                .with_fail_reason(assert_fail_reason),
-            verifier_asserts: bitvm_graph
-                .verifier_asserts
+            assert_funding: BtcTxData::new(serialize_hex(
+                bitvm_graph.publication.unsigned_funding(),
+            ))
+            .with_progresses(assert_progresses)
+            .with_fail_reason(assert_fail_reason),
+            assert_reveals: bitvm_graph
+                .publication
+                .reveals
                 .iter()
-                .map(|tx| BtcTxData::new(serialize_hex(tx.tx())))
+                .map(|tx| BtcTxData::new(serialize_hex(tx.unsigned())))
                 .collect(),
-            disproves: bitvm_graph
-                .disproves
-                .iter()
-                .map(|tx| BtcTxData::new(serialize_hex(tx.tx())))
-                .collect(),
+            assert_complete: BtcTxData::new(serialize_hex(
+                bitvm_graph.publication.complete.unsigned(),
+            )),
+            assert_timeout: BtcTxData::new(serialize_hex(
+                bitvm_graph.publication.timeout.unsigned(),
+            )),
+            disprove: match graph.disprove_txid.as_ref() {
+                Some(id) => app_state
+                    .btc_client
+                    .get_tx(&id.0)
+                    .await
+                    .api_error("GET_GRAPH_TXN_ERROR")?
+                    .filter(|tx| tx.compute_txid() == id.0)
+                    .map(|tx| BtcTxData::new(serialize_hex(&tx))),
+                None => None,
+            },
             take2: BtcTxData::new(serialize_hex(bitvm_graph.take2.tx())),
         };
 
@@ -1317,98 +1354,6 @@ pub async fn send_challenge(
         .api_error("SEND_CHALLENGE_ERROR")?;
 
     ok_response(SendChallengeResponse { challenge_txid: txid.to_string() })
-}
-
-/// Force the local verifier to broadcast its ChallengeAssert transaction for a graph.
-///
-/// This is a test endpoint. Unlike the normal AssertSent verifier flow, it does
-/// not skip ChallengeAssert when the operator assert proof is valid.
-#[cfg(feature = "rpc-debug-endpoints")]
-#[axum::debug_handler]
-pub async fn send_verifier_challenge(
-    Path(graph_id): Path<String>,
-    State(app_state): State<Arc<AppState>>,
-) -> ApiResult<SendVerifierChallengeResponse> {
-    let graph_id_uuid = InputValidator::validate_uuid(&graph_id, "graph_id")?;
-
-    let mut storage_process =
-        app_state.local_db.acquire().await.api_error("SEND_VERIFIER_CHALLENGE_ERROR")?;
-
-    let graph = storage_process
-        .find_graph(&graph_id_uuid)
-        .await
-        .api_error("SEND_VERIFIER_CHALLENGE_ERROR")?
-        .ok_or_else(|| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ErrorResponse {
-                    error: "SEND_VERIFIER_CHALLENGE_ERROR".to_string(),
-                    message: format!("graph:{graph_id} not found in db"),
-                }),
-            )
-        })?;
-
-    let simplified_bitvm_graph =
-        load_validated_graph_definition(&mut storage_process, graph.instance_id, graph_id_uuid)
-            .await
-            .api_error("SEND_VERIFIER_CHALLENGE_ERROR")?
-            .ok_or_else(|| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(ErrorResponse {
-                        error: "SEND_VERIFIER_CHALLENGE_ERROR".to_string(),
-                        message: format!("graph:{graph_id} raw data not found in db"),
-                    }),
-                )
-            })?;
-
-    let bitvm_graph: BitvmGcGraph = BitvmGcGraph::from_simplified(&simplified_bitvm_graph)
-        .api_error("SEND_VERIFIER_CHALLENGE_ERROR")?;
-
-    let assert_txid = bitvm_graph.operator_assert.tx().compute_txid();
-    let assert_tx = app_state
-        .btc_client
-        .get_tx(&assert_txid)
-        .await
-        .api_error("SEND_VERIFIER_CHALLENGE_ERROR")?
-        .ok_or_else(|| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ErrorResponse {
-                    error: "SEND_VERIFIER_CHALLENGE_ERROR".to_string(),
-                    message: format!("operator assert tx {assert_txid} not found on Bitcoin"),
-                }),
-            )
-        })?;
-
-    let strict = true;
-    let (challenge_assert_txid, verifier_index) = broadcast_verifier_challenge_assert_tx(
-        &app_state.local_db,
-        &app_state.btc_client,
-        &bitvm_graph,
-        simplified_bitvm_graph.parameters.instance_parameters.instance_id,
-        graph_id_uuid,
-        &assert_tx,
-        strict,
-    )
-    .await
-    .api_error("SEND_VERIFIER_CHALLENGE_ERROR")?
-    .ok_or_else(|| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorResponse {
-                error: "SEND_VERIFIER_CHALLENGE_ERROR".to_string(),
-                message: format!(
-                    "local verifier cannot broadcast ChallengeAssert for graph {graph_id}"
-                ),
-            }),
-        )
-    })?;
-
-    ok_response(SendVerifierChallengeResponse {
-        challenge_assert_txid: challenge_assert_txid.to_string(),
-        verifier_index,
-    })
 }
 
 const BTC_DECIMALS: u8 = 8;

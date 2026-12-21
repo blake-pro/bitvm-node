@@ -140,67 +140,33 @@ fn envelope_limits_depend_on_the_encoding_and_the_sender() {
     let mut binary = b"GOATBIN1".to_vec();
     binary.resize(2048, 0);
     assert_eq!(check_envelope(&binary, false, &SMALL), Err(DropReason::BinaryFromNonVerifier));
-    assert_eq!(check_envelope(&binary, true, &SMALL), Ok(()), "above the JSON ceiling");
+    assert_eq!(check_envelope(&binary, true, &SMALL), Err(DropReason::UnexpectedBinaryKind));
     binary.resize(4097, 0);
     assert_eq!(check_envelope(&binary, true, &SMALL), Err(DropReason::OversizedBinary));
 }
 
-/// Verify GenCircuits fits the binary transport ceiling.
 #[tokio::test]
-async fn gen_circuits_fits_the_binary_envelope() {
-    use bitvm_lib::babe_adapter::{BABE_N_CC, build_setup_package};
-
-    let secp = bitcoin::secp256k1::Secp256k1::new();
-    let secret = bitcoin::secp256k1::SecretKey::from_slice(&[7; 32]).unwrap();
+async fn stark_setup_uses_bounded_json_and_rejects_binary() {
     let message = GOATMessage::new(
         Actor::Operator,
-        GOATMessageContent::GenCircuits(crate::messages::sign_gen_circuits(
+        GOATMessageContent::VerifierReady(crate::messages::sign_verifier_ready(
             Uuid::new_v4(),
             Uuid::new_v4(),
-            &bitcoin::secp256k1::Keypair::from_secret_key(&secp, &secret),
+            &test_keypair(7),
             &libp2p::PeerId::random().to_bytes(),
-            build_setup_package(BABE_N_CC).unwrap(),
         )),
     );
     let bytes = message.serialize_message().await.unwrap();
-    assert!(GOATMessage::is_binary_envelope(&bytes));
+    assert!(!GOATMessage::is_binary_envelope(&bytes));
     let limits = InboundLimits::with_inbox_bytes(2 << 20, 2 << 30);
-    assert!(bytes.len() > limits.max_json_bytes, "GenCircuits is {} bytes", bytes.len());
-    assert!(
-        bytes.len() * 5 <= limits.max_binary_bytes * 4,
-        "GenCircuits is {} bytes, within 20% of the {} byte ceiling",
-        bytes.len(),
-        limits.max_binary_bytes
-    );
+    assert_eq!(limits.max_binary_bytes, 16 << 20);
+    assert!(bytes.len() < 1024);
     assert_eq!(check_envelope(&bytes, true, &limits), Ok(()));
-    assert!(
-        (bytes.len() as i64) * 8 <= limits.registered_peer.bytes,
-        "a verifier must be able to have several setups queued"
+    assert_eq!(
+        check_envelope(&vec![b'{'; (2 << 20) + 1], true, &limits),
+        Err(DropReason::OversizedJson)
     );
-}
-
-/// Verify graph-bearing JSON fits the configured verifier-slot capacity.
-#[test]
-fn default_json_ceiling_fits_graphs_with_several_verifier_slots() {
-    use bitvm_lib::types::BitvmGcCircuitData;
-    use goat::assert_scripts::WireHash;
-
-    let secp = bitcoin::secp256k1::Secp256k1::new();
-    let secret = bitcoin::secp256k1::SecretKey::from_slice(&[7; 32]).unwrap();
-    // 0xff is the widest byte in JSON's decimal array encoding.
-    let slot = BitvmGcCircuitData {
-        verifier_pubkey: bitcoin::PublicKey::new(secret.public_key(&secp)),
-        final_msg_hashlocks: vec![[0xff; 20]; bitvm_lib::babe_adapter::BABE_M_CC],
-        wire_hashes: std::array::from_fn(|_| WireHash {
-            true_label_hash: [0xff; 20],
-            false_label_hash: [0xff; 20],
-        }),
-    };
-    let slot_len = serde_json::to_vec(&slot).unwrap().len();
-    assert!(
-        slot_len * 8 <= crate::env::DEFAULT_P2P_MAX_JSON_MESSAGE_BYTES,
-        "one GC slot is {slot_len} bytes of JSON"
-    );
+    assert!(GOATMessage::deserialize_message(b"GOATBIN1").await.is_err());
 }
 
 #[test]
@@ -1615,4 +1581,35 @@ fn operator_balance_snapshot_excludes_negative_and_expired_stake_verdicts() {
     registry.record_operator_stake(&negative, &key(2), Some(false), now);
     assert_eq!(registry.registered_operators(now), vec![(positive, key(1))]);
     assert!(registry.registered_operators(now + OPERATOR_STAKE_STALE_LIMIT).is_empty());
+}
+
+#[tokio::test]
+async fn paper_publication_nonces_fit_json_envelope() {
+    use crate::messages::NonceGeneration;
+    let key = test_keypair(5);
+    // 443 Reveal inputs, 41 RevealDone, WCI, the completion gate and timeout.
+    let (pub_nonces, _, nonce_sigs) = bitvm_lib::committee::generate_nonce_from_seed(
+        "paper".into(),
+        1,
+        key,
+        16,
+        443 + 41 + 2 + 1,
+    );
+    let message = GOATMessage::new(
+        Actor::Committee,
+        GOATMessageContent::NonceGeneration(NonceGeneration {
+            graph_id: Uuid::new_v4(),
+            instance_id: Uuid::new_v4(),
+            committee_pubkey: bitcoin::PublicKey::new(key.public_key()),
+            pub_nonces,
+            nonce_sigs,
+        }),
+    );
+    let bytes = message.serialize_message().await.unwrap();
+    assert!(bytes.len() < 512 * 1024);
+    assert_eq!(
+        check_envelope(&bytes, true, &InboundLimits::with_inbox_bytes(2 << 20, 2 << 30)),
+        Ok(())
+    );
+    GOATMessage::deserialize_message(&bytes).await.unwrap();
 }

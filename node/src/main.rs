@@ -1,11 +1,9 @@
 #![feature(trivial_bounds)]
 use base64::Engine;
 use bitvm_lib::actors::Actor;
-use bitvm_lib::babe_adapter::BabeBundleBuilder;
 use bitvm_noded::env::{
-    self, ENV_PEER_KEY, SEQUENCER_SET_MONITOR_INTERVAL_SECS, actor_needs_soldering_builder,
-    check_node_info, get_btc_url_from_env, get_goat_network, get_network, get_node_pubkey,
-    goat_config_from_env, validate_soldering_proof_payload_store_config,
+    self, ENV_PEER_KEY, SEQUENCER_SET_MONITOR_INTERVAL_SECS, check_node_info, get_btc_url_from_env,
+    get_goat_network, get_network, get_node_pubkey, goat_config_from_env,
 };
 use clap::{Parser, Subcommand};
 use client::{btc_chain::BTCClient, goat_chain::GOATClient};
@@ -153,7 +151,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if min_required_verifier != 1 {
         return Err(anyhow::anyhow!("M=1 requires MIN_REQUIRED_VERIFIER=1").into());
     }
-    validate_soldering_proof_payload_store_config(&actor)?;
 
     let is_publisher = actor == Actor::Publisher || actor == Actor::All;
     let sequencer_set_monitor_start_cosmos_block =
@@ -227,15 +224,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Arc::new(GOATClient::new(env::goat_config_from_env().await, env::get_goat_network()));
     let btc_client = Arc::new(BTCClient::new(get_network(), get_btc_url_from_env().as_deref()));
     let http_client = Arc::new(HttpAsyncClient::new(None));
-    let soldering_builder = if actor_needs_soldering_builder(&actor) {
-        // Under `mock-gc` the builder is a free unit struct, so a configurable delay stands in for
-        // the Ziren soldering-guest setup the real builder performs here.
-        #[cfg(feature = "mock-gc")]
-        bitvm_noded::mock_gc::simulate(bitvm_noded::mock_gc::GcOp::BuilderInit).await;
-        Some(Arc::new(BabeBundleBuilder::new()))
-    } else {
-        None
-    };
     // The execution engine owns the migrated aggregates (Instance and Graph).
     let (engine, engine_acks) = engine_bridge::build_engine(
         bitvm_network_manager.publisher(),
@@ -247,7 +235,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
             btc_client: btc_client.clone(),
             goat_client: goat_client.clone(),
             http_client: http_client.clone(),
-            soldering_builder: soldering_builder.clone(),
             metrics_state: metrics_state.clone(),
         },
     );

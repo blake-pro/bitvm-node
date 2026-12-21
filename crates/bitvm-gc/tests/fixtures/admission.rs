@@ -24,7 +24,32 @@ fn admission_parameters(
     let xonly = pubkey.inner.x_only_public_key().0;
     let address = Address::p2tr(SECP256K1, xonly, None, network);
     let pre = PrekickoffConnector::new(network, &xonly);
-    let current = PrekickoffTransaction::new_for_validation(
+    use bitvm_lib::stark_gc::{
+        Graph as Setup,
+        input_scheme::Layout,
+        validity_proof::{GarblingValidityProof, M1, Manifest, Object, Statement, sizes},
+    };
+    let layout = Layout { version: 1, input_bits: 1408, gates: 1 };
+    let id = uuid::Uuid::from_u128(2);
+    let setup =
+        Setup::new(Some("regtest"), bitcoin::Network::Regtest, id, pubkey, &[key(2)], [5; 32])
+            .unwrap();
+    let mut keys = vec![0u8; layout.chunks() * 200];
+    for (i, end) in keys.chunks_mut(20).enumerate() {
+        end[..8].copy_from_slice(&(i as u64).to_le_bytes());
+    }
+    let mut objects = sizes(layout).map(|bytes| Object { bytes, hash: [7; 32] });
+    objects[0].hash = *blake3::hash(&keys).as_bytes();
+    let statement =
+        Statement { graph: setup, layout, objects, constants: [[1; 16]; 2], reject_hash: [3; 20] };
+    let manifest = Manifest { commitment: M1.commit(&statement).unwrap(), statement };
+    if std::env::var_os("STARK_FIXTURE").is_some() {
+        let dir = std::path::PathBuf::from(std::env::var("STARK_GC_DIR").unwrap())
+            .join(manifest.prefix());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("wots.bin"), keys).unwrap();
+    }
+    let current = PrekickoffTransaction::with_pegout_budget(
         &pre,
         &ForceSkipConnector::new(network, &xonly),
         &KickoffConnector::new(network, &xonly),
@@ -36,8 +61,7 @@ fn admission_parameters(
         vec![],
         vec![],
         1000,
-        1,
-        verifiers,
+        bitvm_lib::stark_gc::publication::kickoff_budget(layout, 1).unwrap(),
     )
     .unwrap();
     BitvmGcGraphParameters {
@@ -70,20 +94,16 @@ fn admission_parameters(
         graph_nonce: 0,
         challenge_amount: Amount::from_sat(20_000),
         operator_pubkey: pubkey,
-        operator_assert_wots_pubkey: std::array::from_fn(|_| [1; 20]),
+        genesis: [0; 32],
+        gateway: [1; 20],
         operator_commit_pubin_wots_pubkey: std::array::from_fn(|_| [2; 20]),
         operator_receive_address: address,
         watchtower_pubkeys: vec![xonly],
         watchtower_ack_hashlocks: vec![[1; 20]],
-        pubin_disprove_constant: [0; 32],
         gc_data: (0..verifiers)
             .map(|i| BitvmGcCircuitData {
                 verifier_pubkey: key(i as u32 + 2),
-                final_msg_hashlocks: vec![[1; 20]; bitvm_lib::babe_adapter::BABE_M_CC],
-                wire_hashes: std::array::from_fn(|_| bitvm_lib::assert_scripts::WireHash {
-                    true_label_hash: [1; 20],
-                    false_label_hash: [2; 20],
-                }),
+                manifest: manifest.clone(),
             })
             .collect(),
     }

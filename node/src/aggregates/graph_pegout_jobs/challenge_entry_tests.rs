@@ -25,7 +25,6 @@ async fn kickoff_challenge_does_not_wait_for_spv_and_preserves_other_gates() {
         btc_client: Arc::new(btc),
         goat_client: Arc::new(goat),
         http_client: Arc::new(HttpAsyncClient::new(Some(0))),
-        soldering_builder: None,
         metrics_state: crate::metrics_service::MetricsState::new(Arc::new(Mutex::new(
             libp2p_metrics::Registry::default(),
         ))),

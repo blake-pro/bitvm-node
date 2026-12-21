@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copy the freshly built (mock-enabled) release binaries into $LOCALNET_DATA/bin
+# Copy the freshly built (STARK) release binaries into $LOCALNET_DATA/bin
 # so a later rebuild in target/release never swaps the binary under a running node.
 # Nodes/scripts always exec from $BIN_DIR, never from target/release.
 set -euo pipefail
@@ -9,7 +9,7 @@ source "$ROOT/scripts/localnet.env"
 SRC="${CARGO_TARGET_DIR:-$REPO_ROOT/target}/release"
 mkdir -p "$BIN_DIR"
 
-BINS=(bitvm-noded mock-proof-builder rpc-sign pegin-request pegout challenge verifier-challenge)
+BINS=(bitvm-noded rpc-sign pegin-request pegout challenge)
 
 missing=0
 for b in "${BINS[@]}"; do

@@ -1,0 +1,130 @@
+diff --git a/src/Gateway.sol b/src/Gateway.sol
+index 20a970a..a79fffc 100644
+--- a/src/Gateway.sol
++++ b/src/Gateway.sol
+@@ -420,0 +421,6 @@ contract GatewayUpgradeable is BitvmPolicy, Initializable, IGateway {
++        if (
++            graphData.peginTxid == 0 || graphData.assertFundingTxid == 0 || graphData.assertCompleteTxid == 0
++                || graphData.connectorDVout != 0 || graphData.connectorDKey == 0 || graphData.assertTimeoutTxid == 0
++                || graphData.take2Txid == 0 || graphData.kickoffTxid == 0
++        ) revert TxidMismatch();
++
+@@ -549 +555 @@ contract GatewayUpgradeable is BitvmPolicy, Initializable, IGateway {
+-        uint256 txnIndex, // per-index disprove/timeout/nack tx index, ignored for pubin and operator commit timeout
++        uint256 txnIndex, // Zero for Disprove and AssertTimeout.
+@@ -568,11 +574,2 @@ contract GatewayUpgradeable is BitvmPolicy, Initializable, IGateway {
+-        if (
+-            (
+-                disproveTxType == DisproveTxType.QuickChallenge
+-                    || disproveTxType == DisproveTxType.ChallengeIncompleteKickoff
+-                    || disproveTxType == DisproveTxType.PubinDisprove
+-                    || disproveTxType == DisproveTxType.OperatorChallengeNack
+-                    || disproveTxType == DisproveTxType.OperatorCommitTimeout
+-            ) && (rawChallengeStartTx.inputVector.length == 0)
+-        ) {
+-            // no challenge start tx
+-        } else {
++        if (graphData.assertCompleteTxid == 0) revert TxidMismatch();
++        if (rawChallengeStartTx.inputVector.length != 0) {
+@@ -592,18 +589,4 @@ contract GatewayUpgradeable is BitvmPolicy, Initializable, IGateway {
+-            // Disprove-X is pre-signed with SIGHASH_NONE, so its outputs (the
+-            // disprover's OP_RETURN among them) are free: identify it by the two
+-            // outpoints its signatures commit to instead of by its txid.
+-            uint256 verifierCount = graphData.verifierAssertTxids.length;
+-            if (verifierCount <= txnIndex) {
+-                revert IndexOutOfRange();
+-            }
+-            bytes32 assertTxid;
+-            uint32 connectorDVout;
+-            (challengeFinishTxid, assertTxid, connectorDVout, disproverAddress) =
+-                BitvmTxParser._parseDisproveTx(rawChallengeFinishTx);
+-            // OperatorAssert outputs are one connector per verifier, then connector-D.
+-            // forge-lint: disable-next-line(unsafe-typecast)
+-            if (assertTxid != graphData.proverAssertTxid || connectorDVout != uint32(verifierCount)) {
+-                revert TxidMismatch();
+-            }
+-            (bytes32 verifierAssertTxid, uint32 proverConnectorVout) =
+-                BitvmTxParser._parseInputOutpoint(rawChallengeFinishTx, 0);
++            if (txnIndex != 0) revert IndexOutOfRange();
++            challengeFinishTxid = BitvmTxParser._computeTxid(rawChallengeFinishTx);
++            // The committee authenticated the three-leaf D output at registration.
++            // Fee outputs do not authenticate a reward recipient.
+@@ -611,5 +594,3 @@ contract GatewayUpgradeable is BitvmPolicy, Initializable, IGateway {
+-                verifierAssertTxid != graphData.verifierAssertTxids[txnIndex]
+-                    || proverConnectorVout != BitvmTxParser.VERIFIER_ASSERT_PROVER_CONNECTOR_VOUT
+-            ) {
+-                revert TxidMismatch();
+-            }
++                challengeFinishTxid == graphData.take2Txid
++                    || !BitvmTxParser._isDisprove(rawChallengeFinishTx, graphData.assertCompleteTxid, graphData.connectorDVout)
++            ) revert TxidMismatch();
+@@ -630 +611,2 @@ contract GatewayUpgradeable is BitvmPolicy, Initializable, IGateway {
+-        } else if (disproveTxType == DisproveTxType.PubinDisprove) {
++        } else if (disproveTxType == DisproveTxType.AssertTimeout) {
++            if (txnIndex != 0) revert IndexOutOfRange();
+@@ -632,10 +614 @@ contract GatewayUpgradeable is BitvmPolicy, Initializable, IGateway {
+-            if (challengeFinishTxid == graphData.take2Txid) {
+-                revert TxidMismatch();
+-            }
+-            if (
+-                !BitvmTxParser._hasInputOutpoint(
+-                    rawChallengeFinishTx, graphData.proverAssertTxid, uint32(graphData.verifierAssertTxids.length)
+-                )
+-            ) {
+-                revert TxidMismatch();
+-            }
++            if (challengeFinishTxid != graphData.assertTimeoutTxid) revert TxidMismatch();
+@@ -669,2 +642,2 @@ contract GatewayUpgradeable is BitvmPolicy, Initializable, IGateway {
+-        uint256 challengerRewardAmount = minChallengerReward;
+-        uint256 disproverRewardAmount = minDisproverReward;
++        uint256 challengerRewardAmount = challengerAddress == address(0) ? 0 : minChallengerReward;
++        uint256 disproverRewardAmount = disproverAddress == address(0) ? 0 : minDisproverReward;
+diff --git a/src/interfaces/IGateway.sol b/src/interfaces/IGateway.sol
+index 9844f14..d82a02d 100644
+--- a/src/interfaces/IGateway.sol
++++ b/src/interfaces/IGateway.sol
+@@ -42 +42 @@ interface IGateway {
+-        PubinDisprove,
++        AssertTimeout,
+@@ -124,4 +124,5 @@ interface IGateway {
+-        bytes32 proverAssertTxid;
+-        // ChallengeAssert txid of each verifier, in verifier order; a Disprove
+-        // spends output 0 of one of them together with the operator's connector-D.
+-        bytes32[] verifierAssertTxids;
++        bytes32 assertFundingTxid;
++        bytes32 assertCompleteTxid;
++        uint32 connectorDVout;
++        bytes32 connectorDKey;
++        bytes32 assertTimeoutTxid;
+diff --git a/src/libraries/BitvmTxParser.sol b/src/libraries/BitvmTxParser.sol
+index 67348f0..3559993 100644
+--- a/src/libraries/BitvmTxParser.sol
++++ b/src/libraries/BitvmTxParser.sol
+@@ -15 +14,0 @@ library BitvmTxParser {
+-    uint32 constant VERIFIER_ASSERT_PROVER_CONNECTOR_VOUT = 0;
+@@ -59,10 +57,0 @@ library BitvmTxParser {
+-    function _parseDisproveTx(BitcoinTx memory bitcoinTx)
+-        internal
+-        pure
+-        returns (bytes32 disproveTxid, bytes32 assertTxid, uint32 connectorDVout, address challengerAddress)
+-    {
+-        disproveTxid = _computeTxid(bitcoinTx);
+-        (assertTxid, connectorDVout) = _parseInputOutpoint(bitcoinTx, 1);
+-        challengerAddress = _parseOpReturnAddress(bitcoinTx.outputVector, 0);
+-    }
+-
+@@ -97 +86 @@ library BitvmTxParser {
+-    function _hasInputOutpoint(BitcoinTx memory bitcoinTx, bytes32 expectedTxid, uint32 expectedVout)
++    function _isDisprove(BitcoinTx memory bitcoinTx, bytes32 expectedTxid, uint32 expectedVout)
+@@ -101,0 +91,2 @@ library BitvmTxParser {
++        uint32 version = _reverseUint32(uint32(bitcoinTx.version));
++        if (version < 2 || version > 0x7fffffff) return false;
+@@ -109,0 +101 @@ library BitvmTxParser {
++            offset = _nextTxInOffset(txins, offset);
+@@ -110,0 +103,3 @@ library BitvmTxParser {
++                // Only D must enable time-based CSV. Fee inputs may use any sequence.
++                uint32 sequence = _readUint32LE(txins, offset - SEQUENCE_SIZE);
++                if (found || (sequence & 0x80400000) != 0x00400000) return false;
+@@ -113,2 +107,0 @@ library BitvmTxParser {
+-
+-            offset = _nextTxInOffset(txins, offset);

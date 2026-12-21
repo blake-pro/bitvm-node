@@ -39,7 +39,7 @@ class GraphQueriesTest(unittest.TestCase):
 
         source = Path(__file__).with_name('lib.sh').read_text()
         helpers = source[source.index('graphs_json() {'):source.index('pegbtc_sats()')]
-        helpers += source[source.index('next_posted_graph() {'):source.index('# set_tuning')]
+        helpers += source[source.index('next_posted_graph() {'):source.index('# wait_ready')]
         with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
             worker = threading.Thread(target=server.serve_forever, daemon=True)
             worker.start()

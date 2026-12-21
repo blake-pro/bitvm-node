@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Bring the whole localnet up: start the infra if it is not running, (re)install binaries,
-# regenerate node .env files, then start miner, proof-builder and the 5 nodes.
+# regenerate node .env files, then start miner and the 5 nodes.
 # Safe/idempotent and state-preserving: an existing localnet (containers, chains, contracts,
 # node DBs under $LOCALNET_DATA) is adopted, never rebuilt. Only manages the $COMPOSE_PROJECT
 # docker project and processes launched from $BIN_DIR.
@@ -9,12 +9,13 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 source "$ROOT/scripts/localnet.env"
 COMPOSE="docker compose -p $COMPOSE_PROJECT -f $ROOT/infra/docker-compose.yml"
 
+"$ROOT/scripts/proof-builder.sh" check
 echo "==== 0. layout ===="
 echo "  code  $LOCALNET_ROOT"
 echo "  data  $LOCALNET_DATA  (project $COMPOSE_PROJECT, ports $PORT_BASE+)"
 [[ -f "$STATE_DIR/keys.json" ]] || { echo "  no $STATE_DIR/keys.json: this is a fresh data dir, run scripts/reset.sh --yes first" >&2; exit 1; }
 [[ -f "$STATE_DIR/contracts.json" && -f "$STATE_DIR/subgraph.json" ]] || { echo "  contracts/subgraph not deployed: run scripts/reset.sh --yes" >&2; exit 1; }
-mkdir -p "$LOGS_DIR" "$RUN_DIR" "$TMP_DIR" "$SOLDERING_PROOF_PAYLOAD_STORE_PATH"
+mkdir -p "$LOGS_DIR" "$RUN_DIR" "$TMP_DIR" "$STARK_GC_DIR"
 
 echo "==== 1. infra ===="
 need=(bitcoind electrs "$GOAT_SERVICE" postgres ipfs graph-node)
@@ -53,8 +54,7 @@ echo "==== 2. binaries + node env files ===="
 echo "==== 3. miner ===="
 "$ROOT/scripts/miner.sh" start
 
-echo "==== 4. mock proof builder ===="
-"$ROOT/scripts/proof-builder.sh" start
+echo "==== 4. external proof builder configured ===="
 
 echo "==== 5. funding ===="
 "$ROOT/scripts/fund.sh"

@@ -1,6 +1,7 @@
 services:
   bitcoind:
-    image: ruimarinho/bitcoin-core
+    image: bitcoin/bitcoin:31.0
+    user: "0:0"
     container_name: bitcoind
     restart: unless-stopped
     volumes:
@@ -8,17 +9,16 @@ services:
       - ./bitcoin-init.sh:/usr/local/bin/bitcoin-init.sh
     entrypoint: ["/bin/bash", "/usr/local/bin/bitcoin-init.sh"]
     ports:
-      - "18443:18443"
-      - "18444:18444"
+      - "127.0.0.1:18443:18443"
     networks:
       - regtest
 
   electrs:
-    image: mempool/electrs
+    image: mempool/electrs@sha256:de9dd2f5a328d5f464936dc4128d848f9b8bf72221ab3c9b8e2949df50899b74
     container_name: electrs-regtest
     restart: unless-stopped
     ports:
-      - "3002:3002"
+      - "127.0.0.1:3002:3002"
     depends_on:
       - bitcoind
     entrypoint: >

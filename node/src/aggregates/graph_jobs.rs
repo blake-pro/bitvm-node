@@ -8,11 +8,10 @@ use super::common::{PlannedMessage, delivery_id};
 use super::graph::{
     ALL_JOBS, GRAPH_KIND, GraphPlan, GraphStateUpdate, JOB_BUILD_GRAPH, JOB_COMMITTEE_ENDORSE,
     JOB_COMMITTEE_INGEST_GRAPH, JOB_COMMITTEE_NONCES, JOB_COMMITTEE_PRESIGN, JOB_COMMITTEE_VOTE,
-    JOB_FETCH_GRAPH, JOB_FINALIZE_GRAPH, JOB_FREEZE_CANDIDATES, JOB_INGEST_ENDORSEMENT,
-    JOB_INGEST_FINALIZED, JOB_INGEST_GEN_CIRCUITS, JOB_INGEST_NONCES, JOB_INGEST_PRESIGN,
-    JOB_INGEST_SOLDERING_PROOF, JOB_INGEST_VERIFIER_ENDORSEMENT, JOB_INGEST_VOTE,
-    JOB_OPERATOR_INIT, JOB_POST_GRAPH_DATA, JOB_SEAL_PROOFS, JOB_VERIFIER_SETUP,
-    JOB_VERIFIER_SOLDER, JOB_VERIFIER_VALIDATE_GRAPH, OperatorStart, PHASE_COLLECT, PHASE_DELIVER,
+    JOB_FETCH_GRAPH, JOB_FINALIZE_GRAPH, JOB_INGEST_ENDORSEMENT, JOB_INGEST_FINALIZED,
+    JOB_INGEST_NONCES, JOB_INGEST_PRESIGN, JOB_INGEST_VERIFIER_ENDORSEMENT,
+    JOB_INGEST_VERIFIER_READY, JOB_INGEST_VOTE, JOB_OPERATOR_INIT, JOB_POST_GRAPH_DATA,
+    JOB_VERIFIER_SETUP, JOB_VERIFIER_VALIDATE_GRAPH, OperatorStart, PHASE_COLLECT, PHASE_DELIVER,
     PHASE_ENDORSE, PHASE_SETUP, PHASE_SIGNING, graph_pulled_event, graph_ref, outbox_id, retired,
     slot_ref,
 };
@@ -20,11 +19,7 @@ use super::graph_fetch::{GraphLookup, fetch_and_store_graph};
 use super::graph_pegout::PEGOUT_JOBS;
 use super::graph_pegout_jobs::run_pegout_step;
 use super::graph_setup::{
-    CandidateReadiness, build_babe_prover_state, build_signed_init_graph,
-    candidate_freeze_readiness, cut_circuits_owed, decode_soldering_proof_payload,
-    find_verifier_index_by_pubkey, freeze_operator_candidates, message_identity_matches,
-    record_candidate_gc_data, seal_selected_verifiers, selected_candidate_for_graph_index,
-    selected_gc_data, validate_verifier_slot,
+    build_signed_init_graph, find_verifier_index_by_pubkey, message_identity_matches,
 };
 use super::jobs::{
     JobDeps, Plan, aggregate_uuid, author_peer, committee_pubkeys, decode_inbound,
@@ -33,50 +28,37 @@ use super::jobs::{
 };
 use crate::clock::current_time_secs;
 use crate::engine_bridge::submit_event;
-use crate::env::{
-    get_babe_gc_asset_paths, get_bitvm_key, get_node_goat_address, get_peer_id,
-    get_soldering_proof_payload_store_path, get_verifier_candidate_collection_window_secs,
-};
+use crate::env::{get_bitvm_key, get_node_goat_address, get_peer_id};
 use crate::error::{FailureClass, SpecialError, classify_failure};
+use crate::gc_artifact_store::StarkRuntime;
 use crate::messages::{
-    AggNonceConsensus, CommitteePresign, CreateGraph, CutCircuits, EndorseGraph, GOATMessage,
-    GOATMessageContent, GenCircuits, GraphFinalize, NonceGeneration,
-    VerifierGraphParamsEndorsement, sign_gen_circuits, verify_gen_circuits_signature,
-    verify_init_graph_signature,
-};
-use crate::soldering_payload_store::{
-    read_soldering_proof_store_payload, soldering_proof_payload_store_path,
+    AggNonceConsensus, CommitteePresign, CreateGraph, EndorseGraph, GOATMessage,
+    GOATMessageContent, GraphFinalize, NonceGeneration, VerifierGraphParamsEndorsement,
+    VerifierReady, sign_verifier_ready, verify_init_graph_signature,
+    verify_verifier_ready_signature,
 };
 use crate::utils::{
-    OperatorBabeSetupState, OperatorStakeStatus, VerifierBabeSetupState,
-    build_genesis_prekickoff_tx, build_graph_params, build_prekickoff_params,
-    derive_operator_static_input, endorse_graph, endorse_graph_params,
-    get_committee_agg_nonce_consensus_for_graph, get_committee_endorsements_for_graph,
-    get_committee_params_endorsements_for_graph, get_committee_partial_sigs_for_graph,
-    get_committee_partial_sigs_for_graph_member, get_committee_pub_nonces_for_graph,
-    get_current_prekickoff_tx, get_graph, get_guest_constant_value, get_instance_parameters,
-    get_verifier_graph_params_endorsements_for_graph, load_babe_setup_state,
-    mark_graph_as_endorsed, min_required_verifier, operator_stake_status, order_committee_values,
-    pending_graph_belongs_to_operator, refresh_graph, save_babe_setup_state,
-    save_soldering_proof_payload, sign_verifier_graph_params,
+    OperatorStakeStatus, build_genesis_prekickoff_tx, build_graph_params, build_prekickoff_params,
+    endorse_graph, endorse_graph_params, get_committee_agg_nonce_consensus_for_graph,
+    get_committee_endorsements_for_graph, get_committee_params_endorsements_for_graph,
+    get_committee_partial_sigs_for_graph, get_committee_partial_sigs_for_graph_member,
+    get_committee_pub_nonces_for_graph, get_current_prekickoff_tx, get_graph,
+    get_instance_parameters, get_verifier_graph_params_endorsements_for_graph,
+    mark_graph_as_endorsed, operator_stake_status, order_committee_values,
+    pending_graph_belongs_to_operator, refresh_graph, sign_verifier_graph_params,
     store_committee_agg_nonce_consensus_for_graph, store_committee_endorsement_for_graph,
     store_committee_endorsements_for_graph, store_committee_partial_sigs_for_graph,
     store_committee_pub_nonces_for_graph, store_finalized_graph_if_needed,
     store_operator_presigned_graph, store_verifier_graph_params_endorsement,
-    update_babe_setup_state, validate_committee_with_evm_address, validate_finalized_graph,
-    validate_init_graph, validate_init_graph_base, validate_verifier_graph_params_endorsements,
+    validate_committee_with_evm_address, validate_finalized_graph, validate_init_graph,
+    validate_init_graph_base, validate_verifier_graph_params_endorsements,
     verify_graph_endorsement, verify_graph_params_endorsement,
     verify_verifier_graph_params_endorsement,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
-use bitcoin::hashes::Hash;
 use bitcoin::{PublicKey, XOnlyPublicKey};
 use bitvm_lib::actors::Actor;
-use bitvm_lib::babe_adapter::{
-    BABE_M_CC, BABE_N_CC, build_real_setup_package, expand_compact_soldering_proof_payload,
-    extract_gc_circuit_data, open_real_setup_and_solder, verify_real_setup,
-};
 use bitvm_lib::committee::{
     committee_nonce_consensus_hash, committee_pre_sign, nonces_aggregation,
     push_committee_pre_signatures, signature_aggregation, verify_graph_committee_partial_sigs,
@@ -89,10 +71,9 @@ use bitvm_lib::operator::{
 use bitvm_lib::types::{BitvmGcGraph, SimplifiedBitvmGcGraph};
 use client::goat_chain::PeginStatus;
 use engine::{EngineBuilder, JobContext, JobOutcome, JobRunner};
-use goat::transactions::pre_signed::PreSignedTransaction;
 use libp2p::PeerId;
 use secp256k1::{Message as SecpMessage, SECP256K1};
-use serde::{Deserialize, Serialize};
+
 use std::str::FromStr;
 use std::sync::Arc;
 use store::{GraphStatus, SigningAuthorization};
@@ -192,11 +173,7 @@ async fn run_step(
     match action {
         JOB_OPERATOR_INIT => operator_init_graph(deps, graph_id, params).await,
         JOB_VERIFIER_SETUP => verifier_setup(deps, graph_id, params).await,
-        JOB_INGEST_GEN_CIRCUITS => ingest_gen_circuits(deps, graph_id, params).await,
-        JOB_FREEZE_CANDIDATES => freeze_candidates(deps, graph_id, params).await,
-        JOB_VERIFIER_SOLDER => verifier_solder(deps, graph_id, params).await,
-        JOB_INGEST_SOLDERING_PROOF => ingest_soldering_proof(deps, graph_id, params).await,
-        JOB_SEAL_PROOFS => seal_proofs(deps, graph_id, params).await,
+        JOB_INGEST_VERIFIER_READY => ingest_verifier_ready(deps, graph_id, params).await,
         JOB_BUILD_GRAPH => build_graph(deps, graph_id, params).await,
         JOB_VERIFIER_VALIDATE_GRAPH => verifier_validate_graph(deps, graph_id, params).await,
         JOB_COMMITTEE_INGEST_GRAPH => committee_ingest_graph(deps, graph_id, params).await,
@@ -360,31 +337,26 @@ async fn operator_init_graph(_deps: &JobDeps, graph_id: Uuid, params: &[u8]) -> 
     Step::done(plan)
 }
 
-async fn ingest_gen_circuits(deps: &JobDeps, graph_id: Uuid, params: &[u8]) -> Result<Step> {
+async fn ingest_verifier_ready(deps: &JobDeps, graph_id: Uuid, params: &[u8]) -> Result<Step> {
     let (inbound, message) = decode_inbound(params).await?;
-    let GOATMessageContent::GenCircuits(gen_circuits) = message.content else {
-        return invalid("not a GenCircuits message");
+    let GOATMessageContent::VerifierReady(verifier_ready) = message.content else {
+        return invalid("not a VerifierReady message");
     };
     let verifier_peer = author_peer(&inbound)?;
     let verifier_peer_id = verifier_peer.to_bytes();
     // Without the key holder's signature for this peer, a registered verifier
     // could claim another verifier's key first, and the real holder would be
     // refused as "bound to another peer".
-    if !verify_gen_circuits_signature(&gen_circuits, &verifier_peer_id) {
+    if !verify_verifier_ready_signature(&verifier_ready, &verifier_peer_id) {
         return Step::ignore(format!(
-            "GenCircuits from {verifier_peer} is not signed by verifier key {} for that peer",
-            gen_circuits.verifier_pubkey
+            "VerifierReady from {verifier_peer} is not signed by verifier key {} for that peer",
+            verifier_ready.verifier_pubkey
         ));
     }
-    let GenCircuits {
-        instance_id,
-        graph_id: message_graph_id,
-        verifier_pubkey,
-        setup_package,
-        signature: _,
-    } = gen_circuits;
+    let VerifierReady { instance_id, graph_id: message_graph_id, verifier_pubkey, signature: _ } =
+        verifier_ready;
     if message_graph_id != graph_id || instance_id != inbound.instance_id {
-        return invalid("GenCircuits identity mismatch");
+        return invalid("VerifierReady identity mismatch");
     }
     let (_, local_operator_pubkey) = local_operator()?;
     if !pending_graph_belongs_to_operator(
@@ -397,147 +369,43 @@ async fn ingest_gen_circuits(deps: &JobDeps, graph_id: Uuid, params: &[u8]) -> R
     {
         return Step::ignore("no local pending graph session");
     }
-    if setup_package.commits.len() != BABE_N_CC {
-        return invalid(format!(
-            "invalid GenCircuits setup package commitment count: expected {BABE_N_CC}, got {}",
-            setup_package.commits.len()
-        ));
-    }
     if !crate::p2p_admission::peer_registry().is_verifier(&verifier_peer)
         && !deps.goat_client.committee_mana_is_verifier(&verifier_peer_id).await.with_context(
-            || format!("validate GenCircuits sender {verifier_peer} against the verifier registry"),
+            || {
+                format!(
+                    "validate VerifierReady sender {verifier_peer} against the verifier registry"
+                )
+            },
         )?
     {
         return Step::ignore(format!("sender {verifier_peer} is not a registered verifier"));
     }
 
-    let mut state =
-        load_babe_setup_state(&deps.local_db, instance_id, graph_id)?.unwrap_or_default();
-    let operator_state = state.operator.get_or_insert_with(|| OperatorBabeSetupState {
-        candidate_verifier_pubkeys: None,
-        candidates: vec![],
-        candidate_collection_started_at: None,
-        proof_collection_started_at: None,
-        selected_verifier_pubkeys: None,
-        asserted_operator_proof: None,
-    });
-    let was_frozen = operator_state.candidate_verifier_pubkeys.is_some();
-    if let Some(existing) = operator_state
-        .candidates
-        .iter()
-        .find(|candidate| candidate.verifier_peer_id == verifier_peer_id)
+    if verifier_pubkey.inner.x_only_public_key().0
+        == local_operator_pubkey.inner.x_only_public_key().0
     {
-        if existing.verifier_pubkey != verifier_pubkey {
-            return Step::ignore(format!(
-                "verifier peer {verifier_peer} already submitted a different public key"
-            ));
-        }
-        if existing.setup_package != setup_package {
-            return invalid(format!(
-                "conflicting GenCircuits setup package for verifier {verifier_pubkey}"
-            ));
-        }
-    } else if operator_state.candidates.iter().any(|candidate| {
-        XOnlyPublicKey::from(candidate.verifier_pubkey) == XOnlyPublicKey::from(verifier_pubkey)
-    }) {
-        return Step::ignore(format!(
-            "verifier public key {verifier_pubkey} is already bound to another peer"
-        ));
-    } else if was_frozen {
-        return Step::ignore("verifier membership is frozen");
-    } else {
-        if operator_state.candidates.len()
-            >= min_required_verifier()
-                .saturating_add(crate::env::get_verifier_candidate_backup_count())
-        {
-            return Step::ignore("candidate collection reached its configured limit");
-        }
-        operator_state.candidates.push(crate::utils::OperatorVerifierCandidate {
-            verifier_peer_id,
-            verifier_pubkey,
-            setup_package,
-            candidate_index: None,
-            selected_circuit_indexes: vec![],
-            gc_data: None,
-            soldering_proof_ready: None,
-        });
-        operator_state.candidate_collection_started_at.get_or_insert_with(current_time_secs);
+        return invalid("operator cannot verify its own graph");
     }
-    let candidate_count = operator_state.candidates.len();
-    let readiness = candidate_freeze_readiness(operator_state, current_time_secs());
+    if !deps
+        .local_db
+        .acquire()
+        .await?
+        .bind_stark_peer(
+            graph_id,
+            instance_id,
+            &verifier_pubkey.to_string(),
+            &verifier_peer.to_string(),
+        )
+        .await?
+    {
+        return Step::ignore("verifier slot already assigned");
+    }
     let mut plan = GraphPlan::default();
-    match readiness {
-        CandidateReadiness::Frozen | CandidateReadiness::Ready => {
-            freeze_operator_candidates(operator_state)?;
-            plan_cut_circuits(graph_id, instance_id, operator_state, &mut plan).await?;
-        }
-        CandidateReadiness::Wait(secs) => {
-            plan.then(
-                JOB_FREEZE_CANDIDATES,
-                bincode::serialize(&FreezeParams {
-                    candidate_count,
-                    due_at: current_time_secs() + secs,
-                })?,
-                Some(secs),
-            );
-            plan.note = Some(format!("collecting verifier candidates: {candidate_count} received"));
-        }
-        CandidateReadiness::Short => {
-            plan.note = Some(format!(
-                "collecting verifier candidates: {candidate_count}/{} received",
-                min_required_verifier()
-            ));
-        }
-    }
-    save_babe_setup_state(&deps.local_db, instance_id, graph_id, &state)?;
     plan.state.instance_id = Some(instance_id);
+    plan.then(JOB_BUILD_GRAPH, Vec::new(), None);
     Step::done(plan)
 }
 
-/// Params of a delayed job: distinct per schedule, since a job id is derived
-/// from its params and an existing id is not enqueued again.
-#[derive(Serialize, Deserialize)]
-struct FreezeParams {
-    candidate_count: usize,
-    due_at: i64,
-}
-
-async fn freeze_candidates(deps: &JobDeps, graph_id: Uuid, params: &[u8]) -> Result<Step> {
-    let _: FreezeParams = bincode::deserialize(params).context("decode freeze params")?;
-    let Some(instance_id) = pending_session(deps, graph_id).await? else {
-        return Step::ignore("no pending graph session");
-    };
-    let mut state =
-        load_babe_setup_state(&deps.local_db, instance_id, graph_id)?.unwrap_or_default();
-    let Some(operator_state) = state.operator.as_mut() else {
-        return Step::ignore("no operator setup state");
-    };
-    let mut plan = GraphPlan::default();
-    match candidate_freeze_readiness(operator_state, current_time_secs()) {
-        CandidateReadiness::Frozen | CandidateReadiness::Ready => {
-            freeze_operator_candidates(operator_state)?;
-            plan_cut_circuits(graph_id, instance_id, operator_state, &mut plan).await?;
-            save_babe_setup_state(&deps.local_db, instance_id, graph_id, &state)?;
-        }
-        CandidateReadiness::Wait(secs) => {
-            plan.then(
-                JOB_FREEZE_CANDIDATES,
-                bincode::serialize(&FreezeParams {
-                    candidate_count: operator_state.candidates.len(),
-                    due_at: current_time_secs() + secs,
-                })?,
-                Some(secs),
-            );
-        }
-        CandidateReadiness::Short => {
-            plan.note = Some("not enough verifier candidates yet".to_string());
-        }
-    }
-    Step::done(plan)
-}
-
-/// The operator's pending session for a graph: `(instance_id, operator_pubkey)`.
-/// The instance of the graph's pending setup session, if any.
 async fn pending_session(deps: &JobDeps, graph_id: Uuid) -> Result<Option<Uuid>> {
     Ok(deps
         .local_db
@@ -548,296 +416,20 @@ async fn pending_session(deps: &JobDeps, graph_id: Uuid) -> Result<Option<Uuid>>
         .map(|pending| pending.instance_id))
 }
 
-/// CutCircuits for every frozen candidate still owed one, closing InitGraph.
-async fn plan_cut_circuits(
-    graph_id: Uuid,
-    instance_id: Uuid,
-    operator_state: &OperatorBabeSetupState,
-    plan: &mut GraphPlan,
-) -> Result<()> {
-    for candidate in cut_circuits_owed(operator_state, current_time_secs()) {
-        let verifier_peer = PeerId::from_bytes(&candidate.verifier_peer_id)
-            .context("decode candidate verifier peer id")?
-            .to_string();
-        let content = GOATMessageContent::CutCircuits(CutCircuits {
-            instance_id,
-            graph_id,
-            verifier_pubkey: candidate.verifier_pubkey,
-            candidate_index: candidate.candidate_index.context("frozen candidate has no slot")?,
-            selected_circuit_indexes: candidate.selected_circuit_indexes.clone(),
-        });
-        let qualifier = candidate.verifier_pubkey.to_string();
-        plan.send(
-            planned(
-                graph_id,
-                PHASE_SETUP,
-                Actor::Verifier,
-                content,
-                &[verifier_peer],
-                Some(&qualifier),
-            )
-            .await?,
-        );
-    }
-    plan.close_rows.push(outbox_id(graph_id, "InitGraph", None));
-    Ok(())
-}
-
-async fn ingest_soldering_proof(deps: &JobDeps, graph_id: Uuid, params: &[u8]) -> Result<Step> {
-    let (inbound, message) = decode_inbound(params).await?;
-    let GOATMessageContent::SolderingProofReady(soldering_proof_ready) = message.content else {
-        return invalid("not a SolderingProofReady message");
-    };
-    let instance_id = soldering_proof_ready.instance_id;
-    let candidate_index = soldering_proof_ready.candidate_index;
-    if soldering_proof_ready.graph_id != graph_id || instance_id != inbound.instance_id {
-        return invalid("SolderingProofReady identity mismatch");
-    }
-    if soldering_proof_ready.total_len == 0 {
-        return invalid("SolderingProofReady total_len must be greater than zero");
-    }
-    let (_, local_operator_pubkey) = local_operator()?;
-    if !pending_graph_belongs_to_operator(
-        &deps.local_db,
-        instance_id,
-        graph_id,
-        &local_operator_pubkey,
-    )
-    .await?
-    {
-        return Step::ignore("no local pending graph session");
-    }
-    let mut state = load_babe_setup_state(&deps.local_db, instance_id, graph_id)?
-        .ok_or_else(|| anyhow!("missing BABE setup state for pending graph {graph_id}"))?;
-    let operator_state = state
-        .operator
-        .as_mut()
-        .ok_or_else(|| anyhow!("missing operator BABE setup state for pending graph {graph_id}"))?;
-    let Some(frozen) = operator_state.candidate_verifier_pubkeys.clone() else {
-        return Step::retry("operator verifier membership is not frozen", 30);
-    };
-    // The membership is frozen, so an index outside it can never become valid.
-    let Some(&verifier_pubkey) = frozen.get(candidate_index) else {
-        return invalid(format!(
-            "SolderingProofReady candidate index {candidate_index} out of range"
-        ));
-    };
-    let candidate = operator_state
-        .candidates
-        .iter()
-        .find(|candidate| candidate.verifier_pubkey == verifier_pubkey)
-        .ok_or_else(|| anyhow!("selected verifier candidate is missing"))?;
-    if candidate.candidate_index != Some(candidate_index) {
-        return invalid(
-            "selected verifier candidate index does not match SolderingProofReady slot",
-        );
-    }
-    if operator_state
-        .selected_verifier_pubkeys
-        .as_ref()
-        .is_some_and(|selected| !selected.contains(&verifier_pubkey))
-    {
-        return Step::ignore(
-            "late SolderingProofReady from a verifier outside the sealed selection",
-        );
-    }
-    let verifier_peer_id = author_peer(&inbound)?.to_bytes();
-    if candidate.verifier_peer_id != verifier_peer_id {
-        return Step::ignore(format!(
-            "sender {} does not own verifier candidate {candidate_index}",
-            inbound.author
-        ));
-    }
-    if candidate.gc_data.is_some() {
-        // Already verified; only the collection window decides what is next.
-        return proof_collection_step(deps, graph_id, instance_id, &mut state).await;
-    }
-
-    let store_base_path = get_soldering_proof_payload_store_path()?;
-    let payload_path = soldering_proof_payload_store_path(
-        &store_base_path,
-        instance_id,
-        graph_id,
-        candidate_index,
-        &soldering_proof_ready.payload_hash,
-    )?;
-    let payload = match read_soldering_proof_store_payload(&payload_path).await {
-        Ok(payload) => payload,
-        Err(error) => {
-            return Step::retry(format!("read soldering proof payload from store: {error}"), 30);
-        }
-    };
-    let payload = decode_soldering_proof_payload(&soldering_proof_ready, &payload)?;
-    let setup_package = candidate.setup_package.clone();
-    let claimed_finalized_indices = candidate.selected_circuit_indexes.clone();
-    let (opened, finalized, soldering) = expand_compact_soldering_proof_payload(payload)
-        .context("expand compact soldering proof payload")?;
-    let vk = crate::vk::get_vk().await.context("load Groth16 verifying key for BABE validation")?;
-    let static_input = derive_operator_static_input()?;
-    let soldering_builder = Arc::clone(
-        deps.soldering_builder
-            .as_ref()
-            .context("BABE soldering builder is not initialized for Operator")?,
-    );
-    #[cfg(feature = "mock-gc")]
-    crate::mock_gc::simulate(crate::mock_gc::GcOp::Verify).await;
-    let verification = {
-        let package = setup_package.clone();
-        let opened = opened.clone();
-        let finalized = finalized.clone();
-        let soldering = soldering.clone();
-        tokio::task::spawn_blocking(move || {
-            verify_real_setup(
-                &soldering_builder,
-                &package,
-                &opened,
-                &finalized,
-                &soldering,
-                &vk,
-                &claimed_finalized_indices,
-                static_input,
-            )
-        })
-        .await
-        .context("real BABE setup verification task failed")?
-    };
-    if let Err(error) = verification {
-        deps.metrics_state.record_pegin_graph_setup(false);
-        return invalid(format!("soldering proof verification failed: {error}"));
-    }
-    if finalized.len() != BABE_M_CC {
-        return invalid(format!(
-            "each verifier must contribute exactly {BABE_M_CC} finalized BABE instances"
-        ));
-    }
-    let epk = &setup_package.commits[finalized[0].index].epk;
-    let prover_state = build_babe_prover_state(&setup_package, finalized, soldering)?;
-    let gc_data = extract_gc_circuit_data(verifier_pubkey, epk, &prover_state.h_msgs)?;
-    record_candidate_gc_data(
-        operator_state,
-        verifier_pubkey,
-        candidate_index,
-        &setup_package,
-        gc_data,
-        &prover_state,
-        soldering_proof_ready.clone(),
-    )?;
-    deps.metrics_state.record_pegin_graph_setup(true);
-    info!(
-        event = "operator_graph_creation",
-        outcome = "soldering_verified",
-        graph_id = %graph_id,
-        candidate_index,
-        verifier_pubkey = %verifier_pubkey,
-        "verified verifier soldering proof"
-    );
-    operator_state.proof_collection_started_at.get_or_insert_with(current_time_secs);
-    proof_collection_step(deps, graph_id, instance_id, &mut state).await
-}
-
-/// See [`FreezeParams`].
-#[derive(Serialize, Deserialize)]
-struct SealParams {
-    completed: usize,
-    due_at: i64,
-}
-
-/// Persist the operator state and decide whether the proofs can be sealed now,
-/// later (a delayed `seal_proofs`), or not yet.
-async fn proof_collection_step(
-    deps: &JobDeps,
-    graph_id: Uuid,
-    instance_id: Uuid,
-    state: &mut crate::utils::BabeSetupState,
-) -> Result<Step> {
-    let operator_state = state.operator.as_mut().context("operator setup state")?;
-    let completed =
-        operator_state.candidates.iter().filter(|candidate| candidate.gc_data.is_some()).count();
-    let required = min_required_verifier();
-    let started_at =
-        *operator_state.proof_collection_started_at.get_or_insert_with(current_time_secs);
-    save_babe_setup_state(&deps.local_db, instance_id, graph_id, state)?;
-    let elapsed = current_time_secs() - started_at;
-    let window = get_verifier_candidate_collection_window_secs();
-    let mut plan = GraphPlan::default();
-    plan.state.instance_id = Some(instance_id);
-    if completed < required {
-        plan.note = Some(format!("collecting verified soldering proofs: {completed}/{required}"));
-    } else if elapsed < window {
-        let remaining = (window - elapsed).max(1);
-        plan.then(
-            JOB_SEAL_PROOFS,
-            bincode::serialize(&SealParams { completed, due_at: current_time_secs() + remaining })?,
-            Some(remaining),
-        );
-        plan.note =
-            Some(format!("{completed}/{required} proofs verified; sealing in {remaining}s"));
-    } else {
-        plan.then(JOB_BUILD_GRAPH, Vec::new(), None);
-    }
-    Step::done(plan)
-}
-
-async fn seal_proofs(deps: &JobDeps, graph_id: Uuid, params: &[u8]) -> Result<Step> {
-    let _: SealParams = bincode::deserialize(params).context("decode seal params")?;
-    let Some(instance_id) = pending_session(deps, graph_id).await? else {
-        return Step::ignore("no pending graph session");
-    };
-    let mut state = load_babe_setup_state(&deps.local_db, instance_id, graph_id)?
-        .ok_or_else(|| anyhow!("missing BABE setup state for pending graph {graph_id}"))?;
-    if state.operator.is_none() {
-        return Step::ignore("no operator setup state");
-    }
-    proof_collection_step(deps, graph_id, instance_id, &mut state).await
-}
-
 async fn build_graph(deps: &JobDeps, graph_id: Uuid, _params: &[u8]) -> Result<Step> {
     let Some(instance_id) = pending_session(deps, graph_id).await? else {
         return Step::ignore("no pending graph session");
     };
     let (operator_master_key, local_operator_pubkey) = local_operator()?;
-    let mut state = load_babe_setup_state(&deps.local_db, instance_id, graph_id)?
-        .ok_or_else(|| anyhow!("missing BABE setup state for pending graph {graph_id}"))?;
-    let operator_state = state
-        .operator
-        .as_mut()
-        .ok_or_else(|| anyhow!("missing operator BABE setup state for pending graph {graph_id}"))?;
-    let required_slots = min_required_verifier();
-    let selected_verifier_pubkeys = match &operator_state.selected_verifier_pubkeys {
-        Some(selected) => selected.clone(),
-        None => {
-            let mut selected = operator_state
-                .candidates
-                .iter()
-                .filter(|candidate| candidate.gc_data.is_some())
-                .map(|candidate| candidate.verifier_pubkey)
-                .collect::<Vec<_>>();
-            selected.sort_by_key(|candidate| candidate.to_bytes());
-            selected.truncate(required_slots);
-            selected
-        }
-    };
-    seal_selected_verifiers(operator_state, selected_verifier_pubkeys)?;
-    let bitvm_gc_circuit_datas = selected_gc_data(operator_state)?;
-    let selected_verifier_count = operator_state
-        .selected_verifier_pubkeys
-        .as_ref()
-        .context("selected verifier set is missing after proof collection")?
-        .len();
-    let selected_verifier_peer_ids = (0..selected_verifier_count)
-        .map(|verifier_index| {
-            let candidate = selected_candidate_for_graph_index(operator_state, verifier_index)?;
-            PeerId::from_bytes(&candidate.verifier_peer_id)
-                .context("decode selected verifier peer id for CreateGraph ACK")
-                .map(|peer_id| peer_id.to_string())
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let candidate_pubkeys = operator_state
-        .candidates
-        .iter()
-        .map(|candidate| candidate.verifier_pubkey)
-        .collect::<Vec<_>>();
-    save_babe_setup_state(&deps.local_db, instance_id, graph_id, &state)?;
+    let (key, peer) = deps
+        .local_db
+        .acquire()
+        .await?
+        .stark_peer(graph_id, instance_id)
+        .await?
+        .context("missing registered verifier")?;
+    let verifier_pubkey = PublicKey::from_str(&key)?;
+    let selected_verifier_peer_ids = vec![peer];
 
     // Reuse an existing graph for this id and resume CreateGraph delivery.
     let (graph, already_finalized) = match get_graph(&deps.local_db, instance_id, graph_id).await? {
@@ -860,7 +452,23 @@ async fn build_graph(deps: &JobDeps, graph_id: Uuid, _params: &[u8]) -> Result<S
                 };
             let prekickoff_params =
                 build_prekickoff_params(&deps.btc_client, graph_nonce, cur_prekickoff_txn).await?;
-            let mut graph_params = build_graph_params(
+            let master = operator_master_key.master_keypair().secret_key().secret_bytes();
+            let manifest = tokio::task::spawn_blocking(move || -> Result<_> {
+                let rt = StarkRuntime::get()?;
+                let setup = bitvm_lib::stark_gc::Graph::new(
+                    Some(&crate::env::stark_network()?),
+                    bitcoin::Network::Regtest,
+                    graph_id,
+                    local_operator_pubkey,
+                    &[verifier_pubkey],
+                    rt.circuit.id(),
+                )?;
+                rt.store.generate(&setup, &rt.circuit, &master)
+            })
+            .await??;
+            let bitvm_gc_circuit_datas =
+                vec![bitvm_lib::types::BitvmGcCircuitData { verifier_pubkey, manifest }];
+            let graph_params = build_graph_params(
                 &deps.local_db,
                 &deps.goat_client,
                 instance_params,
@@ -871,22 +479,7 @@ async fn build_graph(deps: &JobDeps, graph_id: Uuid, _params: &[u8]) -> Result<S
             )
             .await?;
             crate::env::validate_stark_graph(&graph_params)?;
-            let challenge_init_txid = generate_bitvm_graph(graph_params.clone())?
-                .watchtower_challenge_init
-                .tx()
-                .compute_txid()
-                .to_byte_array();
-            graph_params.pubin_disprove_constant = get_guest_constant_value(
-                graph_id,
-                challenge_init_txid,
-                &graph_params.watchtower_pubkeys,
-            )?;
             let mut graph = generate_bitvm_graph(graph_params)?;
-            anyhow::ensure!(
-                graph.watchtower_challenge_init.tx().compute_txid().to_byte_array()
-                    == challenge_init_txid,
-                "Operator constant unexpectedly changes the watchtower challenge init transaction"
-            );
             operator_pre_sign(operator_master_key.master_keypair(), &mut graph)?;
             let graph = graph.to_simplified()?;
             store_operator_presigned_graph(&deps.local_db, &graph).await?;
@@ -918,9 +511,6 @@ async fn build_graph(deps: &JobDeps, graph_id: Uuid, _params: &[u8]) -> Result<S
         );
     }
     plan.close_rows.push(outbox_id(graph_id, "InitGraph", None));
-    for pubkey in candidate_pubkeys {
-        plan.close_rows.push(outbox_id(graph_id, "CutCircuits", Some(&pubkey.to_string())));
-    }
     plan.delete_pending_session = true;
     plan.wake_refs.push(slot_ref(&local_operator_pubkey.to_string(), graph_nonce));
     plan.state = GraphStateUpdate {
@@ -955,17 +545,18 @@ async fn ingest_nonces(deps: &JobDeps, graph_id: Uuid, params: &[u8]) -> Result<
         return Step::retry("graph definition not stored yet", 30);
     };
     let watchtower_num = graph.parameters.watchtower_pubkeys.len();
-    let verifier_num = graph.parameters.gc_data.len();
+    let publication_inputs =
+        BitvmGcGraph::from_simplified(&graph)?.publication.committee_inputs().count();
     if !verify_nonce_signatures(
         &XOnlyPublicKey::from(committee_pubkey),
         &pub_nonces,
         &nonce_sigs,
         watchtower_num,
-        verifier_num,
+        publication_inputs,
     )? {
         return invalid(format!("invalid pub_nonces or nonce_sigs from {committee_pubkey}"));
     }
-    pub_nonces.validate_length(watchtower_num, verifier_num).map_err(|error| {
+    pub_nonces.validate_length(watchtower_num, publication_inputs).map_err(|error| {
         SpecialError::InvalidGraph(format!("invalid pub_nonces length: {error}"))
     })?;
     store_committee_pub_nonces_for_graph(
@@ -1247,27 +838,20 @@ async fn finalize_graph(deps: &JobDeps, graph_id: Uuid, _params: &[u8]) -> Resul
     Step::done(plan)
 }
 
-/// Selected verifier peers of an operator's graph, from its BABE setup state.
+/// Return the verifier peer bound to the graph during setup.
 async fn selected_verifier_peers(
     deps: &JobDeps,
     instance_id: Uuid,
     graph_id: Uuid,
 ) -> Result<Vec<String>> {
-    let Some(state) = load_babe_setup_state(&deps.local_db, instance_id, graph_id)?
-        .and_then(|state| state.operator)
-    else {
-        return Ok(Vec::new());
-    };
-    let Some(selected) = state.selected_verifier_pubkeys.as_ref() else {
-        return Ok(Vec::new());
-    };
-    Ok(selected
-        .iter()
-        .filter_map(|pubkey| {
-            state.candidates.iter().find(|candidate| candidate.verifier_pubkey == *pubkey)
-        })
-        .filter_map(|candidate| PeerId::from_bytes(&candidate.verifier_peer_id).ok())
-        .map(|peer| peer.to_string())
+    Ok(deps
+        .local_db
+        .acquire()
+        .await?
+        .stark_peer(graph_id, instance_id)
+        .await?
+        .into_iter()
+        .map(|(_, peer)| peer)
         .collect())
 }
 
@@ -1333,53 +917,34 @@ async fn verifier_setup(deps: &JobDeps, graph_id: Uuid, params: &[u8]) -> Result
     }
     let verifier_master_key = VerifierMasterKey::new(get_bitvm_key()?);
     let verifier_pubkey: PublicKey = verifier_master_key.master_keypair().public_key().into();
-    let saved_verifier_state = load_babe_setup_state(&deps.local_db, instance_id, graph_id)?
-        .and_then(|state| state.verifier)
-        .filter(|state| state.verifier_pubkey == verifier_pubkey);
-    let verifier_state = if let Some(saved) = saved_verifier_state {
-        if saved.operator_pubkey != init.operator_pubkey
-            || saved.operator_peer_id != init.operator_peer_id
-        {
-            return Step::ignore(
-                "a different authenticated operator identity owns this verifier setup",
-            );
-        }
-        saved
-    } else {
-        get_babe_gc_asset_paths()?;
-        let vk = crate::vk::get_vk().await.context("load Groth16 verifying key for BABE setup")?;
-        let static_input = derive_operator_static_input()?;
-        #[cfg(feature = "mock-gc")]
-        crate::mock_gc::simulate(crate::mock_gc::GcOp::Setup).await;
-        let (setup_package, private_state) = tokio::task::spawn_blocking(move || {
-            build_real_setup_package(BABE_N_CC, &vk, static_input)
-        })
-        .await
-        .context("real BABE setup task failed")??;
-        info!(event = "verifier_gc_setup", graph_id = %graph_id, "verifier setup done");
-        VerifierBabeSetupState {
-            verifier_pubkey,
-            operator_pubkey: init.operator_pubkey,
-            operator_peer_id: init.operator_peer_id.clone(),
-            setup_package,
-            private_state,
-            finalized_indices: vec![],
-            soldering_proof_ready: None,
-        }
-    };
+    if init.operator_pubkey.inner.x_only_public_key().0
+        == verifier_pubkey.inner.x_only_public_key().0
+    {
+        return invalid("operator cannot be verifier");
+    }
+    if !deps
+        .local_db
+        .acquire()
+        .await?
+        .bind_stark_peer(
+            graph_id,
+            instance_id,
+            &init.operator_pubkey.to_string(),
+            &from_peer.to_string(),
+        )
+        .await?
+    {
+        return Step::ignore("graph already bound to another operator");
+    }
     let local_peer_id = PeerId::from_str(&get_peer_id())
-        .context("decode local verifier peer id for GenCircuits")?
+        .context("decode local verifier peer id for VerifierReady")?
         .to_bytes();
-    let gen_circuits = sign_gen_circuits(
+    let verifier_ready = sign_verifier_ready(
         instance_id,
         graph_id,
         &verifier_master_key.master_keypair(),
         &local_peer_id,
-        verifier_state.setup_package.clone(),
     );
-    update_babe_setup_state(&deps.local_db, instance_id, graph_id, |state| {
-        state.verifier = Some(verifier_state);
-    })?;
     let operator_peer = from_peer.to_string();
     let mut plan = GraphPlan::default();
     plan.send(
@@ -1387,7 +952,7 @@ async fn verifier_setup(deps: &JobDeps, graph_id: Uuid, params: &[u8]) -> Result
             graph_id,
             PHASE_SETUP,
             Actor::Operator,
-            GOATMessageContent::GenCircuits(gen_circuits),
+            GOATMessageContent::VerifierReady(verifier_ready),
             std::slice::from_ref(&operator_peer),
             None,
         )
@@ -1401,123 +966,6 @@ async fn verifier_setup(deps: &JobDeps, graph_id: Uuid, params: &[u8]) -> Result
     Step::done(plan)
 }
 
-async fn verifier_solder(deps: &JobDeps, graph_id: Uuid, params: &[u8]) -> Result<Step> {
-    let (inbound, message) = decode_inbound(params).await?;
-    let GOATMessageContent::CutCircuits(CutCircuits {
-        instance_id,
-        graph_id: message_graph_id,
-        verifier_pubkey,
-        candidate_index,
-        selected_circuit_indexes,
-    }) = message.content
-    else {
-        return invalid("not a CutCircuits message");
-    };
-    if message_graph_id != graph_id || instance_id != inbound.instance_id {
-        return invalid("CutCircuits identity mismatch");
-    }
-    if instance_status(deps, instance_id).await?.is_some_and(|status| status.is_failed()) {
-        return Step::ignore("instance failed; verifier soldering skipped");
-    }
-    let verifier_master_key = VerifierMasterKey::new(get_bitvm_key()?);
-    let local_verifier_pubkey: PublicKey = verifier_master_key.master_keypair().public_key().into();
-    if local_verifier_pubkey != verifier_pubkey {
-        return Step::ignore("target verifier pubkey does not match the local verifier");
-    }
-    let Some(mut verifier_state) = load_babe_setup_state(&deps.local_db, instance_id, graph_id)?
-        .and_then(|state| state.verifier)
-    else {
-        return Step::ignore("missing BABE verifier setup state");
-    };
-    if verifier_state.verifier_pubkey != verifier_pubkey {
-        return Step::ignore("verifier pubkey does not match the saved BABE setup state");
-    }
-    if verifier_state.operator_peer_id != author_peer(&inbound)?.to_bytes() {
-        return Step::ignore("sender is not the operator that initiated this verifier setup");
-    }
-    let operator_peer = PeerId::from_bytes(&verifier_state.operator_peer_id)
-        .context("decode operator peer id saved from InitGraph")?
-        .to_string();
-    if selected_circuit_indexes.len() != BABE_M_CC {
-        return invalid(format!(
-            "invalid CutCircuits selection: expected {BABE_M_CC}, got {}",
-            selected_circuit_indexes.len()
-        ));
-    }
-    let soldering_proof_ready = if let Some(ready) = verifier_state.soldering_proof_ready.clone() {
-        if ready.candidate_index != candidate_index {
-            return invalid(format!(
-                "CutCircuits candidate index {candidate_index} conflicts with persisted slot {}",
-                ready.candidate_index
-            ));
-        }
-        if verifier_state.finalized_indices != selected_circuit_indexes {
-            return invalid("CutCircuits finalized indices conflict with persisted selection");
-        }
-        ready
-    } else {
-        get_babe_gc_asset_paths()?;
-        let vk =
-            crate::vk::get_vk().await.context("load Groth16 verifying key for BABE opening")?;
-        let static_input = derive_operator_static_input()?;
-        let private_state = verifier_state.private_state.clone();
-        let selected_indices = selected_circuit_indexes.clone();
-        let package_for_opening = verifier_state.setup_package.clone();
-        let soldering_builder = Arc::clone(
-            deps.soldering_builder
-                .as_ref()
-                .context("BABE soldering builder is not initialized for Verifier")?,
-        );
-        #[cfg(feature = "mock-gc")]
-        crate::mock_gc::simulate(crate::mock_gc::GcOp::Solder).await;
-        let (opened, finalized, soldering) = tokio::task::spawn_blocking(move || {
-            open_real_setup_and_solder(
-                &soldering_builder,
-                &private_state,
-                &package_for_opening,
-                &selected_indices,
-                &vk,
-                static_input,
-            )
-        })
-        .await
-        .context("real BABE opening task failed")??;
-        let ready = save_soldering_proof_payload(
-            instance_id,
-            graph_id,
-            candidate_index,
-            &opened,
-            &finalized,
-            &soldering,
-        )
-        .await?;
-        verifier_state.finalized_indices = selected_circuit_indexes;
-        verifier_state.soldering_proof_ready = Some(ready.clone());
-        update_babe_setup_state(&deps.local_db, instance_id, graph_id, |state| {
-            state.verifier = Some(verifier_state);
-        })?;
-        ready
-    };
-    let mut plan = GraphPlan::default();
-    plan.send(
-        planned(
-            graph_id,
-            PHASE_SETUP,
-            Actor::Operator,
-            GOATMessageContent::SolderingProofReady(soldering_proof_ready),
-            std::slice::from_ref(&operator_peer),
-            None,
-        )
-        .await?,
-    );
-    plan.state.instance_id = Some(instance_id);
-    Step::done(plan)
-}
-
-/// A verifier endorses a graph only for the operator that ran its BABE setup:
-/// the graph must name that operator's key and come from that operator's peer.
-/// Another staked operator could otherwise assemble the verifier's slot from
-/// gossip and obtain its endorsement for a squatted graph.
 fn check_graph_setup_operator(
     setup_operator_pubkey: &PublicKey,
     setup_operator_peer_id: &[u8],
@@ -1566,19 +1014,14 @@ async fn verifier_validate_graph(deps: &JobDeps, graph_id: Uuid, params: &[u8]) 
     else {
         return Step::ignore("local verifier is not in this graph");
     };
-    // Only a graph this verifier ran the setup for is worth the RPC checks and the
-    // graph rebuild below.
-    let Some(verifier_state) = load_babe_setup_state(&deps.local_db, instance_id, graph_id)?
-        .and_then(|state| state.verifier)
+    let Some((key, peer)) =
+        deps.local_db.acquire().await?.stark_peer(graph_id, instance_id).await?
     else {
-        return Step::ignore("missing local BABE verifier state");
+        return Step::ignore("missing operator binding");
     };
-    if verifier_state.verifier_pubkey != local_verifier_pubkey {
-        return Step::ignore("local BABE verifier pubkey mismatch");
-    }
     if let Err(reason) = check_graph_setup_operator(
-        &verifier_state.operator_pubkey,
-        &verifier_state.operator_peer_id,
+        &PublicKey::from_str(&key)?,
+        &PeerId::from_str(&peer)?.to_bytes(),
         &graph.parameters.operator_pubkey,
         &author_peer(&inbound)?,
     ) {
@@ -1592,40 +1035,10 @@ async fn verifier_validate_graph(deps: &JobDeps, graph_id: Uuid, params: &[u8]) 
     .await?;
     let full_graph = BitvmGcGraph::from_simplified(&graph)
         .map_err(|error| SpecialError::InvalidGraph(format!("invalid graph structure: {error}")))?;
-    validate_verifier_slot(&full_graph, verifier_index)?;
+    StarkRuntime::get()?.check(&graph.parameters)?;
     verify_graph_operator_pre_signatures(&full_graph).map_err(|error| {
         SpecialError::InvalidGraph(format!("invalid operator pre-signatures: {error}"))
     })?;
-    let Some(soldering_proof_ready) = verifier_state.soldering_proof_ready.clone() else {
-        return Step::ignore("local verifier has no soldering proof");
-    };
-    let store_base_path = get_soldering_proof_payload_store_path()?;
-    let payload_path = soldering_proof_payload_store_path(
-        &store_base_path,
-        instance_id,
-        graph_id,
-        soldering_proof_ready.candidate_index,
-        &soldering_proof_ready.payload_hash,
-    )?;
-    let payload = read_soldering_proof_store_payload(&payload_path)
-        .await
-        .context("read local soldering proof payload for graph params endorsement")?;
-    let payload = decode_soldering_proof_payload(&soldering_proof_ready, &payload)?;
-    let (_opened, finalized, soldering) = expand_compact_soldering_proof_payload(payload)
-        .context("expand local soldering proof payload for graph params endorsement")?;
-    if finalized.len() != BABE_M_CC {
-        bail!("local verifier finalized BABE instance count mismatch");
-    }
-    let epk = &verifier_state.setup_package.commits[finalized[0].index].epk;
-    let prover_state =
-        build_babe_prover_state(&verifier_state.setup_package, finalized, soldering)?;
-    let expected_gc_data =
-        extract_gc_circuit_data(local_verifier_pubkey, epk, &prover_state.h_msgs)?;
-    if graph.parameters.gc_data[verifier_index] != expected_gc_data {
-        return invalid(
-            "graph GC data for the local verifier does not match the local soldering proof",
-        );
-    }
     let canonical_graph_params_hash = graph.canonical_graph_params_hash()?;
     let signature = sign_verifier_graph_params(verifier_master_key.master_keypair(), &graph)?;
     deps.metrics_state.record_graph_validation(true);
@@ -1648,8 +1061,7 @@ async fn verifier_validate_graph(deps: &JobDeps, graph_id: Uuid, params: &[u8]) 
         )
         .await?,
     );
-    plan.close_rows.push(outbox_id(graph_id, "GenCircuits", None));
-    plan.close_rows.push(outbox_id(graph_id, "SolderingProofReady", None));
+    plan.close_rows.push(outbox_id(graph_id, "VerifierReady", None));
     plan.state = GraphStateUpdate {
         instance_id: Some(instance_id),
         operator_pubkey: Some(graph.parameters.operator_pubkey.to_string()),
@@ -1899,11 +1311,11 @@ async fn nonce_consensus(
         return Ok(None);
     }
     let full_graph = BitvmGcGraph::from_simplified(graph)?;
-    let verifier_num = full_graph.parameters.gc_data.len();
+    let publication_inputs = full_graph.publication.committee_inputs().count();
     let watchtower_num = full_graph.parameters.watchtower_pubkeys.len();
     let mut checked = Vec::with_capacity(pub_nonces_unchecked.len());
     for (pubkey, pub_nonces) in pub_nonces_unchecked {
-        pub_nonces.validate_length(watchtower_num, verifier_num).map_err(|error| {
+        pub_nonces.validate_length(watchtower_num, publication_inputs).map_err(|error| {
             anyhow!("committee public nonces from {pubkey} have invalid length: {error}")
         })?;
         checked.push((pubkey, pub_nonces));

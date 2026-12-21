@@ -102,6 +102,13 @@ impl LocalDB {
         Ok(stored)
     }
 
+    /// A tombstone also counts as used, even if the private record is missing.
+    pub async fn wots_used(&self, scope: WotsScope) -> Result<bool> {
+        scope.validate()?;
+        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM stark_wots_use WHERE graph_id=? AND purpose=? OR key_id=?)")
+            .bind(scope.graph).bind(scope.purpose_name()).bind(scope.key_id.as_slice()).fetch_one(&self.conn).await?)
+    }
+
     /// Missing or corrupt state is an error, never permission to issue a new signature.
     pub async fn frozen_wots(&self, scope: WotsScope) -> Result<FrozenWots> {
         scope.read(&mut *self.conn.acquire().await?).await

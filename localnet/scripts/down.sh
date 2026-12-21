@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bring the localnet down in reverse order: nodes, proof-builder, miner, fault proxy.
+# Bring the localnet down in reverse order: nodes, miner, fault proxy.
 # By default LEAVES the infra (anvil/graph-node/bitcoind/...) running. Pass `infra` to also
 # `docker compose stop` the containers (data is preserved).
 #   scripts/down.sh            # stop nodes + support processes only
@@ -11,7 +11,6 @@ source "$ROOT/scripts/localnet.env"
 echo "==== nodes ===="
 "$ROOT/scripts/nodes.sh" stop
 echo "==== proof builder ===="
-"$ROOT/scripts/proof-builder.sh" stop
 echo "==== miner ===="
 "$ROOT/scripts/miner.sh" stop
 echo "==== fault proxy ===="

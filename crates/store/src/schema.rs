@@ -370,6 +370,7 @@ pub enum GraphStatusSource {
     Definition,
     GoatEvent,
     ChainReconcile,
+    BitcoinReorg,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -492,6 +493,13 @@ impl GraphStatus {
                 OperatorTake2 | Disprove => TAKE2_OR_DISPROVE,
                 _ => &[],
             },
+            GraphStatusSource::BitcoinReorg => match self {
+                OperatorKickOff | PreKickoff | OperatorDataPushed | OperatorTake1 | Skipped => {
+                    &[Challenge, Disprove]
+                }
+                Challenge | OperatorTake2 => &[Disprove],
+                _ => &[],
+            },
             GraphStatusSource::ChainReconcile => match self {
                 CommitteePresigned => &[OperatorPresigned],
                 OperatorDataPushed => EARLY_OR_OBSOLETED,
@@ -535,11 +543,12 @@ pub struct Graph {
     pub challenge_txid: Option<SerializableTxid>,
     pub take2_txid: Option<SerializableTxid>,
     pub watchtower_challenge_init_txid: Option<SerializableTxid>,
-    pub operator_assert_txid: Option<SerializableTxid>,
+    pub assert_funding_txid: Option<SerializableTxid>,
     #[sqlx(json)]
-    pub verifier_assert_txids: Vec<SerializableTxid>,
-    #[sqlx(json)]
-    pub disprove_txids: Vec<SerializableTxid>,
+    pub assert_reveal_txids: Vec<SerializableTxid>,
+    pub assert_complete_txid: Option<SerializableTxid>,
+    pub assert_timeout_txid: Option<SerializableTxid>,
+    pub disprove_txid: Option<SerializableTxid>,
     #[sqlx(json)]
     pub watchtower_challenge_timeout_txids: Vec<SerializableTxid>,
     #[sqlx(json)]

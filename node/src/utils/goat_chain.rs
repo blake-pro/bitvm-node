@@ -34,15 +34,10 @@ pub fn build_graph_data(graph: &BitvmGcGraph) -> Result<GraphData> {
     let take2_txid = graph.take2.finalize().compute_txid().to_byte_array();
     let watchtower_challenge_init_txid =
         graph.watchtower_challenge_init.finalize().compute_txid().to_byte_array();
-    let prover_assert_txid = graph.operator_assert.finalize().compute_txid().to_byte_array();
-    // The Gateway identifies a Disprove by the outpoints it spends, output 0 of
-    // a verifier's ChallengeAssert among them: Disprove-X is pre-signed with
-    // SIGHASH_NONE, so its own txid changes with the disprover's reward output.
-    let verifier_assert_txids: Vec<[u8; 32]> = graph
-        .verifier_asserts
-        .iter()
-        .map(|tx| tx.finalize().compute_txid().to_byte_array())
-        .collect();
+    let publication = &graph.publication;
+    let d = publication.connector_d();
+    let script = &publication.complete.unsigned().output[d.vout as usize].script_pubkey;
+    anyhow::ensure!(script.is_p2tr(), "D is not a Taproot output");
     let watchtower_challenge_timeout_txids: Vec<[u8; 32]> = graph
         .watchtower_challenge_timeouts
         .iter()
@@ -64,8 +59,11 @@ pub fn build_graph_data(graph: &BitvmGcGraph) -> Result<GraphData> {
         take1_txid,
         take2_txid,
         watchtower_challenge_init_txid,
-        prover_assert_txid,
-        verifier_assert_txids,
+        assert_funding_txid: publication.unsigned_funding().compute_txid().to_byte_array(),
+        assert_complete_txid: d.txid.to_byte_array(),
+        connector_d_vout: d.vout,
+        connector_d_key: script.as_bytes()[2..].try_into()?,
+        assert_timeout_txid: publication.timeout.unsigned().compute_txid().to_byte_array(),
         watchtower_challenge_timeout_txids,
         operator_challenge_nack_txids,
         operator_commit_timeout_txid,

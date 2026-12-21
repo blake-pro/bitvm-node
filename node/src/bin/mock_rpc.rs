@@ -309,8 +309,8 @@ async fn seed_mock_data(
     )?;
     let swap_escrow = seeded_swap_escrow(escrow_hash.clone(), now);
 
-    let none_sub_status = r#"{"watchtower_challenge_status":[],"verifier_challenge_status":[],"disprove_type":null,"disprove_index":-1}"#.to_string();
-    let challenge_sub_status = r#"{"watchtower_challenge_status":[true,false],"verifier_challenge_status":["None"],"disprove_type":null,"disprove_index":-1}"#.to_string();
+    let none_sub_status = r#"{"watchtower_challenge_status":[],"funding_confirmed":false,"disprove_type":null,"disprove_index":-1}"#.to_string();
+    let challenge_sub_status = r#"{"watchtower_challenge_status":[true,false],"funding_confirmed":true,"disprove_type":null,"disprove_index":-1}"#.to_string();
     let ready_graph = seeded_graph(
         ready_graph_id,
         bridge_in_instance_id,

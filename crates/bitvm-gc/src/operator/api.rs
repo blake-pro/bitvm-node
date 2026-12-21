@@ -1,28 +1,18 @@
 use anyhow::{Result, bail};
 use bitcoin::{Address, Amount, TapSighashType, Transaction, TxIn, key::Keypair};
 use bitcoin::{Network, PublicKey, Witness, XOnlyPublicKey};
-use goat::assert_scripts::{
-    OperatorAssertPublicKey, OperatorAssertSecretKey, OperatorCommitPubinPublicKey,
-    OperatorCommitPubinSecretKey,
-};
+use goat::assert_scripts::{OperatorCommitPubinPublicKey, OperatorCommitPubinSecretKey};
 use goat::constants::TimelockConfig;
-use goat::transactions::assert::{
-    DisproveTransaction, OperatorAssertTransaction, VerifierAssertTransaction, wrongly_challenged,
-};
 use goat::transactions::base::DUST_AMOUNT;
 use goat::transactions::challenge::ChallengeTransaction;
-use goat::transactions::kickoff::KickoffTransaction;
 use goat::transactions::pre_signed::PreSignedTransaction;
 use goat::transactions::prekickoff::{
     ChallengeIncompleteKickoffTransaction, ForceSkipKickoffTransaction, PrekickoffTransaction,
     QuickChallengeTransaction, operator_skip_kickoff,
 };
-use goat::transactions::take1::Take1Transaction;
-use goat::transactions::take2::Take2Transaction;
 use goat::transactions::watchtower_challenge::{
     OperatorChallengeNackTransaction, OperatorCommitTimeoutTransaction,
-    WatchtowerChallengeInitTransaction, WatchtowerChallengeTimeoutTransaction,
-    operator_challenge_ack, operator_commit_pubin,
+    WatchtowerChallengeTimeoutTransaction, operator_challenge_ack, operator_commit_pubin,
 };
 use goat::wots::{Wots, Wots96};
 
@@ -31,21 +21,7 @@ use crate::keys::hkdf_derive_bytes;
 use crate::timelocks::{take1_timelock_blocks, take2_timelock_blocks, validate_timelock_config};
 use crate::types::{BitvmGcGraph, BitvmGcGraphParameters};
 
-const OPERATOR_ASSERT_WOTS_HKDF_SALT: &[u8] = b"bitvm-gc/operator-wots/v2";
 const OPERATOR_COMMIT_PUBIN_WOTS_HKDF_SALT: &[u8] = b"bitvm-gc/operator-commit-pubin-wots/v2";
-
-#[allow(deprecated)]
-pub fn generate_assert_wots_key(seed: &str) -> (OperatorAssertSecretKey, OperatorAssertPublicKey) {
-    let sec_str = hex::encode(hkdf_derive_bytes(
-        seed.as_bytes(),
-        OPERATOR_ASSERT_WOTS_HKDF_SALT,
-        b"wots96/0",
-        96,
-    ));
-    let secret = Wots96::secret_from_str(&sec_str);
-    let public = Wots96::generate_public_key(&secret);
-    (secret, public)
-}
 
 #[allow(deprecated)]
 pub fn generate_commit_pubin_wots_key(
@@ -71,7 +47,20 @@ pub fn generate_bitvm_graph(params: BitvmGcGraphParameters) -> Result<BitvmGcGra
     validate_timelock_config(params.network(), &params.timelock_config)?;
 
     let watchtower_num = params.watchtower_pubkeys.len();
-    let verifier_num = params.gc_data.len();
+    use crate::stark_gc::publication::{ASSERT_TIMEOUT_BLOCKS, Publication, Terms, kickoff_budget};
+    use bitcoin::hashes::Hash;
+    use std::io::Read;
+    let manifest = &params.gc_data[0].manifest;
+    let layout = manifest.statement.layout;
+    let budget = kickoff_budget(layout, watchtower_num)?;
+    let root = std::path::PathBuf::from(std::env::var("STARK_GC_DIR")?);
+    let mut file = std::fs::File::open(root.join(manifest.prefix()).join("wots.bin"))?;
+    anyhow::ensure!(
+        file.metadata()?.len() == manifest.statement.objects[0].bytes,
+        "wrong WOTS file length"
+    );
+    let mut keys = vec![[[0u8; 20]; 10]; layout.chunks()];
+    file.read_exact(keys.as_flattened_mut().as_flattened_mut())?;
     if params.watchtower_ack_hashlocks.len() != watchtower_num {
         bail!(
             "watchtower ack hashlock count {} does not match watchtower count {watchtower_num}",
@@ -92,7 +81,7 @@ pub fn generate_bitvm_graph(params: BitvmGcGraphParameters) -> Result<BitvmGcGra
     let cur_prekickoff_connector_input = cur_prekickoff
         .prekickoff_connector_input()
         .map_err(|e| anyhow::anyhow!("failed to get current pre-kickoff connector input: {e}"))?;
-    let next_prekickoff = PrekickoffTransaction::new_for_validation(
+    let next_prekickoff = PrekickoffTransaction::with_pegout_budget(
         &cur_prekickoff_connector,
         &next_force_skip_connector,
         &next_kickoff_connector,
@@ -101,8 +90,7 @@ pub fn generate_bitvm_graph(params: BitvmGcGraphParameters) -> Result<BitvmGcGra
         params.prekickoff_parameters.replenish_fee_inputs.clone(),
         params.prekickoff_parameters.replenish_fee_prev_outs.clone(),
         params.prekickoff_parameters.fee_amount,
-        watchtower_num,
-        verifier_num,
+        budget,
     )
     .map_err(|e| anyhow::anyhow!("failed to create pre-kickoff txn: {e}"))?;
     let next_force_skip_connector_input = next_prekickoff
@@ -118,29 +106,33 @@ pub fn generate_bitvm_graph(params: BitvmGcGraphParameters) -> Result<BitvmGcGra
         .map_err(|e| anyhow::anyhow!("failed to get kickoff connector input: {e}"))?;
     let kickoff_connector = params.kickoff_connector();
     let connector_a = params.connector_a();
-    let connector_b = params.connector_b();
-    let connector_c = params.connector_c();
     let guardian_connector = params.guardian_connector();
-    let kickoff = KickoffTransaction::new_for_validation(
-        &kickoff_connector,
-        &connector_a,
-        &connector_b,
-        &connector_c,
-        &guardian_connector,
-        &kickoff_connector_input,
-        watchtower_num,
-        verifier_num,
-    )
-    .map_err(|e| anyhow::anyhow!("failed to create kickoff txn: {e}"))?;
+    let towers = params
+        .watchtower_pubkeys
+        .iter()
+        .copied()
+        .zip(params.watchtower_ack_hashlocks.iter().copied())
+        .collect::<Vec<_>>();
+    let publication = Publication::build(
+        Some(&std::env::var("BITCOIN_NETWORK")?),
+        &manifest.statement.graph,
+        layout,
+        manifest,
+        &keys,
+        kickoff_connector_input.clone(),
+        &Terms {
+            committee: params.n_of_n_taproot_public_key(),
+            towers: &towers,
+            guest: &params.operator_commit_pubin_wots_pubkey,
+            genesis: bitcoin::Txid::from_byte_array(params.genesis),
+            gateway: params.gateway,
+            timeout: ASSERT_TIMEOUT_BLOCKS.try_into()?,
+        },
+    )?;
+    let kickoff = publication.kickoff.clone();
     let connector_a_input = kickoff
         .connector_a_input()
         .map_err(|e| anyhow::anyhow!("failed to get connector-a input: {e}"))?;
-    let connector_b_input = kickoff
-        .connector_b_input()
-        .map_err(|e| anyhow::anyhow!("failed to get connector-b input: {e}"))?;
-    let connector_c_input = kickoff
-        .connector_c_input()
-        .map_err(|e| anyhow::anyhow!("failed to get connector-c input: {e}"))?;
     let guardian_connector_input = kickoff
         .guardian_connector_input()
         .map_err(|e| anyhow::anyhow!("failed to get guardian connector input: {e}"))?;
@@ -165,22 +157,8 @@ pub fn generate_bitvm_graph(params: BitvmGcGraphParameters) -> Result<BitvmGcGra
         next_prekickoff_connector_input,
     );
 
-    // take-1
-    let connector_0 = params.connector_0();
-    let take1 = Take1Transaction::new_for_validation(
-        &connector_0,
-        &connector_a,
-        &connector_b,
-        &connector_c,
-        &guardian_connector,
-        connector_0_input.clone(),
-        connector_a_input.clone(),
-        connector_b_input.clone(),
-        connector_c_input.clone(),
-        guardian_connector_input.clone(),
-        &params.operator_receive_address,
-    )
-    .map_err(|e| anyhow::anyhow!("failed to create take-1 txn: {e}"))?;
+    let take1 = publication.take1(connector_0_input.clone(), &params.operator_receive_address)?;
+    let take2 = publication.take2(connector_0_input, &params.operator_receive_address)?;
 
     // challenge
     let challenge = ChallengeTransaction::new_for_validation(
@@ -195,15 +173,7 @@ pub fn generate_bitvm_graph(params: BitvmGcGraphParameters) -> Result<BitvmGcGra
     let connector_f = params.connector_f();
     let watchtower_challenge_connectors = params.watchtower_challenge_connectors();
     let ack_connectors = params.ack_connectors();
-    let watchtower_challenge_init = WatchtowerChallengeInitTransaction::new_for_validation(
-        &connector_b,
-        &connector_e,
-        &connector_f,
-        &watchtower_challenge_connectors,
-        &ack_connectors,
-        connector_b_input,
-    )
-    .map_err(|e| anyhow::anyhow!("failed to create watchtower-challenge-init txn: {e}"))?;
+    let watchtower_challenge_init = publication.wci.clone();
     let connector_e_input = watchtower_challenge_init
         .connector_e_input()
         .map_err(|e| anyhow::anyhow!("failed to get connector-e input: {e}"))?;
@@ -243,63 +213,6 @@ pub fn generate_bitvm_graph(params: BitvmGcGraphParameters) -> Result<BitvmGcGra
         connector_f_input.clone(),
     );
 
-    // prover-assert
-    let connector_d = params.connector_d();
-    let verifier_connectors = params.verifier_connectors();
-    let operator_assert = OperatorAssertTransaction::new_for_validation(
-        &connector_c,
-        &verifier_connectors,
-        &connector_d,
-        connector_c_input,
-    )
-    .map_err(|e| anyhow::anyhow!("failed to create operator assert txn: {e}"))?;
-    let connector_d_input = operator_assert
-        .connector_d_input()
-        .map_err(|e| anyhow::anyhow!("failed to get connector-d input: {e}"))?;
-
-    // verifier-asserts and disproves
-    let mut verifier_asserts = Vec::with_capacity(verifier_num);
-    let mut disproves = Vec::with_capacity(verifier_num);
-    for (i, verifier_connector) in verifier_connectors.iter().enumerate() {
-        let verifier_input = operator_assert
-            .verifier_connector_input(i)
-            .map_err(|e| anyhow::anyhow!("failed to get verifier connector input {i}: {e}"))?;
-        let prover_connector = params.prover_connector(i)?;
-        let verifier_assert = VerifierAssertTransaction::new_for_validation(
-            verifier_connector,
-            &prover_connector,
-            verifier_input,
-        )
-        .map_err(|e| anyhow::anyhow!("failed to create verifier assert txn {i}: {e}"))?;
-        let prover_input = verifier_assert
-            .prover_connector_input()
-            .map_err(|e| anyhow::anyhow!("failed to get prover connector input {i}: {e}"))?;
-        let disprove = DisproveTransaction::new_for_validation(
-            &prover_connector,
-            &connector_d,
-            prover_input,
-            connector_d_input.clone(),
-            Vec::new(),
-        )
-        .map_err(|e| anyhow::anyhow!("failed to create disprove txn {i}: {e}"))?;
-        verifier_asserts.push(verifier_assert);
-        disproves.push(disprove);
-    }
-
-    // take-2
-    let take2 = Take2Transaction::new_for_validation(
-        &connector_0,
-        &connector_d,
-        &connector_f,
-        &guardian_connector,
-        connector_0_input,
-        connector_d_input,
-        connector_f_input,
-        guardian_connector_input,
-        &params.operator_receive_address,
-    )
-    .map_err(|e| anyhow::anyhow!("failed to create take-2 txn: {e}"))?;
-
     Ok(BitvmGcGraph {
         operator_pre_signed: false,
         committee_pre_signed: false,
@@ -317,9 +230,8 @@ pub fn generate_bitvm_graph(params: BitvmGcGraphParameters) -> Result<BitvmGcGra
         watchtower_challenge_timeouts,
         operator_challenge_nacks,
         operator_commit_timeout,
-        operator_assert,
-        verifier_asserts,
-        disproves,
+        publication,
+        assert_sigs: Vec::new(),
         take2,
     })
 }
@@ -501,10 +413,10 @@ pub fn operator_sign_take2(
         bail!("missing pre-signatures from committee".to_string())
     };
     let operator_context = graph.parameters.get_operator_context(operator_keypair)?;
-    let connector_d = graph.connector_d();
+    let connector_d = &graph.publication.d;
     let connector_f = graph.connector_f();
     let guardian_connector = graph.guardian_connector();
-    graph.take2.sign_input_1(&operator_context, &connector_d);
+    graph.take2.sign_input_1(&operator_context, connector_d);
     graph.take2.sign_input_2(&operator_context, &connector_f);
     graph.take2.sign_input_3(&operator_context, &guardian_connector);
     Ok(graph.take2.tx().clone())
@@ -573,46 +485,6 @@ pub fn operator_sign_commit_pubin(
         .map_err(|e| anyhow::anyhow!("failed to get connector-e input: {e}"))?;
     operator_commit_pubin(&connector_e, pubin_commitment, wots_secret_key, input)
         .map_err(|e| anyhow::anyhow!("failed to sign operator commit pubin: {e}"))
-}
-
-pub fn operator_sign_assert(
-    graph: &mut BitvmGcGraph,
-    wots_secret_key: &OperatorAssertSecretKey,
-    proof: &[u8; 96],
-    pi2: &[u8],
-    pi3: &[u8],
-) -> Result<Transaction> {
-    if Wots96::generate_public_key(wots_secret_key) != graph.parameters.operator_assert_wots_pubkey
-    {
-        bail!("provided WOTS secret key does not match expected public key".to_string())
-    };
-
-    let connector_c = graph.connector_c();
-    graph
-        .operator_assert
-        .operator_commit_proof(wots_secret_key, &connector_c, proof, pi2, pi3)
-        .map_err(|e| anyhow::anyhow!("failed to sign operator assert: {e}"))?;
-    Ok(graph.operator_assert.tx().clone())
-}
-
-pub fn operator_sign_wrongly_challenged(
-    graph: &BitvmGcGraph,
-    verifier_index: usize,
-    final_msg: &[u8],
-) -> Result<(TxIn, Amount)> {
-    if verifier_index >= graph.verifier_asserts.len() {
-        bail!("invalid verifier index {verifier_index}".to_string())
-    };
-
-    let prover_connector = graph.prover_connector(verifier_index)?;
-    let input = graph.verifier_asserts[verifier_index]
-        .prover_connector_input()
-        .map_err(|e| anyhow::anyhow!("failed to get prover connector input: {e}"))?;
-
-    let final_msg = final_msg.to_vec();
-    wrongly_challenged(&prover_connector, &input, &final_msg)
-        .map(|txin| (txin, input.amount))
-        .map_err(|e| anyhow::anyhow!("failed to sign wrongly challenged: {e}"))
 }
 
 pub fn take1_timelock_with_config(network: Network, timelock_config: &TimelockConfig) -> u32 {

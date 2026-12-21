@@ -168,13 +168,18 @@ async fn verifier_closes_a_setup_whose_graph_never_arrives_at_the_abandon_height
     t.script(
         JOB_VERIFIER_SETUP,
         GraphPlan {
-            messages: vec![planned(graph_id, "GenCircuits", PHASE_SETUP, Some(&peer.to_string()))],
+            messages: vec![planned(
+                graph_id,
+                "VerifierReady",
+                PHASE_SETUP,
+                Some(&peer.to_string()),
+            )],
             ..Default::default()
         },
     );
     let event = t.submit(t.init_graph(&operator, peer, instance_id, graph_id, false).await).await;
     t.wait_inbox(&event, EngineInboxState::Applied).await;
-    let sent = outbox_id(graph_id, "GenCircuits", None);
+    let sent = outbox_id(graph_id, "VerifierReady", None);
     t.wait_outbox(&sent, EngineOutboxState::Open).await;
     assert_eq!(t.watched().await, BTreeMap::from([(graph_id, instance_id)]));
 

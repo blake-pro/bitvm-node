@@ -1,5 +1,5 @@
 use super::utils::{deserialize_u256, serialize_u256};
-use crate::aggregates::graph_scan::{ChallengeSubStatus, VerifierChallengeStatus};
+use crate::aggregates::graph_scan::ChallengeSubStatus;
 use crate::aggregates::instance::PeginDeadlines;
 use crate::clock::current_time_secs;
 use crate::rpc_service::response::ErrorResponse;
@@ -68,13 +68,6 @@ pub struct InstanceSettingResponse {
 #[cfg(feature = "rpc-debug-endpoints")]
 pub struct SendChallengeResponse {
     pub challenge_txid: String,
-}
-
-#[cfg(feature = "rpc-debug-endpoints")]
-#[derive(Debug, Deserialize, Serialize)]
-pub struct SendVerifierChallengeResponse {
-    pub challenge_assert_txid: String,
-    pub verifier_index: usize,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -408,9 +401,11 @@ pub struct GraphTxnGetResponse {
     pub take1: BtcTxData,
     pub challenge: BtcTxData,
     pub watchtower_challenge_init: BtcTxData,
-    pub operator_assert: BtcTxData,
-    pub verifier_asserts: Vec<BtcTxData>,
-    pub disproves: Vec<BtcTxData>,
+    pub assert_funding: BtcTxData,
+    pub assert_reveals: Vec<BtcTxData>,
+    pub assert_complete: BtcTxData,
+    pub assert_timeout: BtcTxData,
+    pub disprove: Option<BtcTxData>,
     pub take2: BtcTxData,
 }
 #[derive(Deserialize, Serialize, Default)]
@@ -611,10 +606,7 @@ pub(crate) fn simple_challenge_sub_status(graph: &Graph) -> SimpleChallengeSubSt
     }
     match serde_json::from_str::<ChallengeSubStatus>(&graph.sub_status) {
         Ok(v) => {
-            if v.verifier_challenge_status
-                .iter()
-                .any(|status| *status != VerifierChallengeStatus::None)
-            {
+            if v.funding_confirmed {
                 SimpleChallengeSubStatus::Assert
             } else if v.watchtower_challenge_status.iter().any(|status| *status) {
                 SimpleChallengeSubStatus::WatchtowerChallenge

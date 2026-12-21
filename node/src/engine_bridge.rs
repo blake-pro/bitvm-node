@@ -15,7 +15,6 @@ use crate::metrics_service::{MetricsState, node_metrics_state};
 use crate::middleware::publisher::{MessagePublisher, NetworkPublisher, publish_to_role};
 use async_trait::async_trait;
 use bitvm_lib::actors::Actor;
-use bitvm_lib::babe_adapter::BabeBundleBuilder;
 use client::btc_chain::BTCClient;
 use client::goat_chain::GOATClient;
 use client::http_client::async_client::HttpAsyncClient;
@@ -94,7 +93,6 @@ pub struct EngineDeps {
     pub btc_client: Arc<BTCClient>,
     pub goat_client: Arc<GOATClient>,
     pub http_client: Arc<HttpAsyncClient>,
-    pub soldering_builder: Option<Arc<BabeBundleBuilder>>,
     pub metrics_state: MetricsState,
 }
 
@@ -122,7 +120,6 @@ pub fn build_engine(
         btc_client: deps.btc_client,
         goat_client: deps.goat_client,
         http_client: deps.http_client,
-        soldering_builder: deps.soldering_builder,
         metrics_state: deps.metrics_state,
         publisher,
     });

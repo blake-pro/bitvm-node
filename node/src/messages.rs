@@ -6,7 +6,6 @@ use alloy::primitives::Address as EvmAddress;
 use anyhow::{Context, Result};
 use bitcoin::{PublicKey, XOnlyPublicKey};
 use bitvm_lib::actors::Actor;
-use bitvm_lib::babe_adapter::CACSetupPackage;
 use bitvm_lib::committee::*;
 use bitvm_lib::types::SimplifiedBitvmGcGraph;
 use musig2::{PartialSignature, PubNonce};
@@ -59,11 +58,7 @@ pub enum GOATMessageContent {
     #[business_ref(graph)]
     InitGraph(InitGraph),
     #[business_ref(graph)]
-    GenCircuits(GenCircuits),
-    #[business_ref(graph)]
-    CutCircuits(CutCircuits),
-    #[business_ref(graph)]
-    SolderingProofReady(SolderingProofReady),
+    VerifierReady(VerifierReady),
     #[business_ref(unscoped)]
     GraphSetupAck(GraphSetupAck),
     #[business_ref(graph)]
@@ -99,9 +94,7 @@ impl MessageKind {
         match self {
             Self::GraphSetupAck | Self::RequestNodeInfo | Self::ResponseNodeInfo => true,
             Self::InitGraph
-            | Self::GenCircuits
-            | Self::CutCircuits
-            | Self::SolderingProofReady
+            | Self::VerifierReady
             | Self::CreateGraph
             | Self::VerifierGraphParamsEndorsement
             | Self::NonceGeneration
@@ -201,30 +194,26 @@ pub fn verify_init_graph_signature(message: &InitGraph) -> bool {
         .is_ok()
 }
 #[derive(Serialize, Deserialize, Clone)]
-pub struct GenCircuits {
+pub struct VerifierReady {
     pub instance_id: Uuid,
     pub graph_id: Uuid,
     pub verifier_pubkey: PublicKey,
-    pub setup_package: CACSetupPackage,
     /// `verifier_pubkey`'s signature binding it to the sending peer for this
-    /// graph; see [`sign_gen_circuits`].
+    /// graph; see [`sign_verifier_ready`].
     pub signature: SchnorrSignature,
 }
 
-const GEN_CIRCUITS_SIGNATURE_DOMAIN: &[u8] = b"bitvm2-node/gen-circuits/v1";
+const VERIFIER_READY_SIGNATURE_DOMAIN: &[u8] = b"bitvm2-node/stark-verifier-ready/v1";
 
-/// The setup package is not signed: gossip already authenticates the sending
-/// peer. What needs the key holder's consent is the claim that this peer
-/// speaks for `verifier_pubkey` in this graph; without it a registered
-/// verifier could claim another verifier's key first.
-fn gen_circuits_signature_message(
+/// Bind the verifier key to the authenticated sender and graph.
+fn verifier_ready_signature_message(
     instance_id: Uuid,
     graph_id: Uuid,
     verifier_pubkey: &PublicKey,
     verifier_peer_id: &[u8],
 ) -> SecpMessage {
     let mut hasher = Sha256::new();
-    hasher.update(GEN_CIRCUITS_SIGNATURE_DOMAIN);
+    hasher.update(VERIFIER_READY_SIGNATURE_DOMAIN);
     hasher.update(instance_id.as_bytes());
     hasher.update(graph_id.as_bytes());
     hasher.update(verifier_pubkey.to_bytes());
@@ -233,27 +222,31 @@ fn gen_circuits_signature_message(
     SecpMessage::from_digest(hasher.finalize().into())
 }
 
-pub fn sign_gen_circuits(
+pub fn sign_verifier_ready(
     instance_id: Uuid,
     graph_id: Uuid,
     verifier_keypair: &Keypair,
     verifier_peer_id: &[u8],
-    setup_package: CACSetupPackage,
-) -> GenCircuits {
+) -> VerifierReady {
     let verifier_pubkey = verifier_keypair.public_key().into();
     let signature = SECP256K1.sign_schnorr(
-        &gen_circuits_signature_message(instance_id, graph_id, &verifier_pubkey, verifier_peer_id),
+        &verifier_ready_signature_message(
+            instance_id,
+            graph_id,
+            &verifier_pubkey,
+            verifier_peer_id,
+        ),
         verifier_keypair,
     );
-    GenCircuits { instance_id, graph_id, verifier_pubkey, setup_package, signature }
+    VerifierReady { instance_id, graph_id, verifier_pubkey, signature }
 }
 
 /// Whether `message.verifier_pubkey` signed its binding to `sender`.
-pub fn verify_gen_circuits_signature(message: &GenCircuits, sender: &[u8]) -> bool {
+pub fn verify_verifier_ready_signature(message: &VerifierReady, sender: &[u8]) -> bool {
     SECP256K1
         .verify_schnorr(
             &message.signature,
-            &gen_circuits_signature_message(
+            &verifier_ready_signature_message(
                 message.instance_id,
                 message.graph_id,
                 &message.verifier_pubkey,
@@ -263,23 +256,6 @@ pub fn verify_gen_circuits_signature(message: &GenCircuits, sender: &[u8]) -> bo
         )
         .is_ok()
 }
-#[derive(Serialize, Deserialize, Clone)]
-pub struct CutCircuits {
-    pub instance_id: Uuid,
-    pub graph_id: Uuid,
-    pub verifier_pubkey: PublicKey,
-    pub candidate_index: usize,
-    pub selected_circuit_indexes: Vec<usize>,
-}
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
-pub struct SolderingProofReady {
-    pub instance_id: Uuid,
-    pub graph_id: Uuid,
-    pub candidate_index: usize,
-    pub payload_hash: [u8; 32],
-    pub total_len: usize,
-}
-
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct GraphSetupAck {
     pub delivery_id: String,
@@ -445,21 +421,17 @@ impl GOATMessage {
     pub async fn serialize_message(&self) -> Result<Vec<u8>> {
         let cloned = self.clone();
         tokio::task::spawn_blocking(move || {
-            if matches!(&cloned.content, GOATMessageContent::GenCircuits(_)) {
-                let mut encoded = bincode::serialize(&cloned)
-                    .context("failed to serialize bincode GOATMessage")?;
-                let mut message = Vec::with_capacity(GOAT_MESSAGE_BIN_PREFIX.len() + encoded.len());
-                message.extend_from_slice(GOAT_MESSAGE_BIN_PREFIX);
-                message.append(&mut encoded);
-                Ok(message)
-            } else {
-                serde_json::to_vec(&cloned).context("failed to serialize JSON GOATMessage")
-            }
+            let encoded = serde_json::to_vec(&cloned).context("serialize JSON GOATMessage")?;
+            anyhow::ensure!(
+                encoded.len() <= crate::env::get_p2p_max_json_message_bytes().min(2 << 20),
+                "oversized graph message"
+            );
+            Ok(encoded)
         })
         .await?
     }
 
-    /// Whether `message` uses the bincode envelope, which only `GenCircuits` does.
+    /// Retired binary envelopes are rejected before decoding.
     pub fn is_binary_envelope(message: &[u8]) -> bool {
         message.starts_with(GOAT_MESSAGE_BIN_PREFIX)
     }
@@ -467,11 +439,7 @@ impl GOATMessage {
     pub async fn deserialize_message(message: &[u8]) -> Result<GOATMessage> {
         let cloned = message.to_vec();
         tokio::task::spawn_blocking(move || {
-            if let Some(encoded) = cloned.strip_prefix(GOAT_MESSAGE_BIN_PREFIX) {
-                bincode::deserialize(encoded).context("failed to deserialize bincode GOATMessage")
-            } else {
-                serde_json::from_slice(&cloned).context("failed to deserialize JSON GOATMessage")
-            }
+            serde_json::from_slice(&cloned).context("deserialize JSON GOATMessage")
         })
         .await?
     }
@@ -482,49 +450,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn soldering_proof_ready_is_descriptor_only() {
-        let ready = SolderingProofReady {
-            instance_id: Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap(),
-            graph_id: Uuid::parse_str("22222222-2222-2222-2222-222222222222").unwrap(),
-            candidate_index: 3,
-            payload_hash: [0xabu8; 32],
-            total_len: 1024,
-        };
-
-        let value = serde_json::to_value(ready).unwrap();
-        let object = value.as_object().unwrap();
-
-        assert!(object.contains_key("instance_id"));
-        assert!(object.contains_key("graph_id"));
-        assert!(object.contains_key("candidate_index"));
-        assert!(object.contains_key("payload_hash"));
-        assert!(object.contains_key("total_len"));
-        assert!(!object.contains_key("payload_path"));
-        assert!(!object.contains_key("payload"));
-        assert!(!object.contains_key("setup_package"));
-        assert!(!object.contains_key("verifier_pubkey"));
-    }
-
-    #[test]
-    fn gen_circuits_binds_the_verifier_key_to_its_sender() {
+    fn verifier_ready_binds_the_verifier_key_to_its_sender() {
         let keypair = |seed| Keypair::from_seckey_slice(SECP256K1, &[seed; 32]).unwrap();
         let (instance_id, graph_id) = (Uuid::new_v4(), Uuid::new_v4());
         let (holder, other) = (libp2p::PeerId::random(), libp2p::PeerId::random());
-        let package = || bitvm_lib::babe_adapter::build_setup_package(1).unwrap();
-        let message =
-            sign_gen_circuits(instance_id, graph_id, &keypair(1), &holder.to_bytes(), package());
-        assert!(verify_gen_circuits_signature(&message, &holder.to_bytes()));
+        let message = sign_verifier_ready(instance_id, graph_id, &keypair(1), &holder.to_bytes());
+        assert!(verify_verifier_ready_signature(&message, &holder.to_bytes()));
         // The holder's message relayed or replayed by another peer.
-        assert!(!verify_gen_circuits_signature(&message, &other.to_bytes()));
+        assert!(!verify_verifier_ready_signature(&message, &other.to_bytes()));
         // Another peer claiming the holder's key with its own signature.
         let mut squatted =
-            sign_gen_circuits(instance_id, graph_id, &keypair(2), &other.to_bytes(), package());
+            sign_verifier_ready(instance_id, graph_id, &keypair(2), &other.to_bytes());
         squatted.verifier_pubkey = message.verifier_pubkey;
-        assert!(!verify_gen_circuits_signature(&squatted, &other.to_bytes()));
+        assert!(!verify_verifier_ready_signature(&squatted, &other.to_bytes()));
         // The holder's signature reused for another graph.
         let mut moved = message.clone();
         moved.graph_id = Uuid::new_v4();
-        assert!(!verify_gen_circuits_signature(&moved, &holder.to_bytes()));
+        assert!(!verify_verifier_ready_signature(&moved, &holder.to_bytes()));
     }
 
     #[test]

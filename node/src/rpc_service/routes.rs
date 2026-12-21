@@ -24,8 +24,6 @@ pub(crate) mod v1 {
     pub const GRAPHS_TX_BY_ID: &str = "/v1/graphs/{:id}/tx";
     #[cfg(feature = "rpc-debug-endpoints")]
     pub const GRAPHS_SEND_CHALLENGE: &str = "/v1/graphs/{:id}/send-challenge";
-    #[cfg(feature = "rpc-debug-endpoints")]
-    pub const GRAPHS_SEND_VERIFIER_CHALLENGE: &str = "/v1/graphs/{:id}/send-verifier-challenge";
     pub const PEGOUT: &str = "/v1/graphs/pegout";
     // TODO(auth): Restrict debug endpoints before exposing the RPC outside trusted operators.
     #[cfg(feature = "rpc-debug-endpoints")]

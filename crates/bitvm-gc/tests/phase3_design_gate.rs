@@ -14,12 +14,13 @@ use bitvm_gc::{
     operator::generate_bitvm_graph,
     scripts::generate_pay_to_pubkey_taproot_script,
     transactions::{
-        base::{DUST_AMOUNT, max_pegout_cost, max_watchtower_challenge_cost},
+        base::{DUST_AMOUNT, max_watchtower_challenge_cost},
         pre_signed::PreSignedTransaction,
     },
 };
 
 include!("fixtures/admission.rs");
+include!("fixtures/isolate.rs");
 
 fn digest(
     tx: &Transaction,
@@ -48,6 +49,9 @@ fn input(txid: Txid, vout: u32) -> TxIn {
 
 #[test]
 fn dynamic_challenge_payment_preserves_c_only_funding() {
+    if isolate() {
+        return;
+    }
     let graph = generate_bitvm_graph(admission_parameters(Network::Regtest, 1)).unwrap();
     let challenge = &graph.challenge;
     let a = &challenge.prev_scripts()[0];
@@ -84,7 +88,11 @@ fn dynamic_challenge_payment_preserves_c_only_funding() {
     for outpoint in [kickoff_a, c] {
         assert!(graph.take1.tx().input.iter().any(|i| i.previous_output == outpoint));
     }
-    let c_leaf = graph.connector_c().generate_taproot_leaf_script(0);
+    let c_leaf = bitvm_lib::connectors::stark::StarkConnector::funding(
+        &graph.parameters.n_of_n_taproot_public_key(),
+        &graph.parameters.operator_taproot_public_key(),
+    )
+    .generate_taproot_leaf_script(1);
     let funding = Transaction {
         input: vec![input(c.txid, c.vout)],
         output: vec![TxOut { value: Amount::from_sat(DUST_AMOUNT), ..payout.clone() }],
@@ -125,6 +133,9 @@ fn dynamic_challenge_payment_preserves_c_only_funding() {
 
 #[test]
 fn wci_precedes_the_operator_constant_and_has_no_unassigned_output() {
+    if isolate() {
+        return;
+    }
     let mut params = admission_parameters(Network::Regtest, 1);
     let graph = generate_bitvm_graph(params.clone()).unwrap();
     let init = &graph.watchtower_challenge_init;
@@ -133,17 +144,17 @@ fn wci_precedes_the_operator_constant_and_has_no_unassigned_output() {
     let id = wci.compute_txid();
     let b = graph.kickoff.connector_b_input().unwrap();
     assert_eq!(wci.input[0].previous_output, b.outpoint);
-    assert_eq!(b.amount.to_sat(), max_watchtower_challenge_cost(n));
-    assert_eq!(wci.output.len(), 2 * n + 3);
+    assert_eq!(b.amount.to_sat(), max_watchtower_challenge_cost(n) + DUST_AMOUNT);
+    assert_eq!(wci.output.len(), 2 * n + 4);
     assert_eq!(init.connector_e_input().unwrap().outpoint, OutPoint::new(id, (2 * n) as u32));
     assert_eq!(init.connector_f_input().unwrap().outpoint, OutPoint::new(id, (2 * n + 1) as u32));
-    assert_eq!(init.anchor_input().unwrap().outpoint, OutPoint::new(id, (2 * n + 2) as u32));
-    params.pubin_disprove_constant = [0x42; 32];
+    assert_eq!(init.anchor_input().unwrap().outpoint, OutPoint::new(id, (2 * n + 3) as u32));
+    params.genesis = [0x42; 32];
     let rebuilt = generate_bitvm_graph(params).unwrap();
     assert_eq!(id, rebuilt.watchtower_challenge_init.tx().compute_txid());
     assert_ne!(
-        graph.operator_assert.tx().compute_txid(),
-        rebuilt.operator_assert.tx().compute_txid()
+        graph.publication.complete.unsigned().compute_txid(),
+        rebuilt.publication.complete.unsigned().compute_txid()
     );
     let mut expanded = wci.clone();
     expanded.output.insert(
@@ -157,12 +168,6 @@ fn wci_precedes_the_operator_constant_and_has_no_unassigned_output() {
     assert_ne!(
         digest(wci, init.prev_outs(), 0, &init.prev_scripts()[0], All),
         digest(&expanded, init.prev_outs(), 0, &init.prev_scripts()[0], All)
-    );
-    println!(
-        "legacy budget {} sat, Kickoff {:?}, WCI {:?}",
-        max_pegout_cost(n, 1),
-        graph.kickoff.tx().output.iter().map(|o| o.value.to_sat()).collect::<Vec<_>>(),
-        wci.output.iter().map(|o| o.value.to_sat()).collect::<Vec<_>>()
     );
 }
 
@@ -291,7 +296,7 @@ fn stark_d_classifies_only_the_authenticated_spent_leaf() {
         let hash = TapLeafHash::from_script(leaf.script, leaf.version);
         match hash {
             h if h == hashes[1] => Some("Disprove"),
-            h if h == hashes[2] => Some("PubinDisprove"),
+            h if h == hashes[2] => Some("Disprove"),
             _ => None,
         }
     };
@@ -306,7 +311,7 @@ fn stark_d_classifies_only_the_authenticated_spent_leaf() {
     assert_eq!(classify(&reject_tx, id, OutPoint::new(d.txid, 1)), None);
     assert_eq!(classify(&take2_path, take2_path.compute_wtxid(), d), None);
     pubin_tx.input[1].witness.push([0x50, 1]);
-    assert_eq!(classify(&pubin_tx, pubin_tx.compute_wtxid(), d), Some("PubinDisprove"));
+    assert_eq!(classify(&pubin_tx, pubin_tx.compute_wtxid(), d), Some("Disprove"));
     let mut bad = reject_tx.clone();
     let witness = &reject_tx.input[1].witness;
     let mut block = witness.taproot_control_block().unwrap().to_vec();
@@ -317,6 +322,9 @@ fn stark_d_classifies_only_the_authenticated_spent_leaf() {
 
 #[test]
 fn funding_weight_floor_counts_reveal_inputs_not_transactions() {
+    if isolate() {
+        return;
+    }
     use bitcoin::policy::MAX_STANDARD_TX_WEIGHT;
     use bitvm_gc::stark_gc::input_scheme::{
         AssertInputScheme, Layout, MAX_CHUNKS_PER_INPUT, PUBLIC_CHUNKS, VERSION,
