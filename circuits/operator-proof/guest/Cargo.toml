@@ -13,7 +13,7 @@ state-chain = { path = "../../crates/state-chain" }
 bitcoin-light-client-circuit = { path = "../../crates/bitcoin-light-client-circuit" }
 
 # Ziren
-zkm-zkvm = { git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8", features = ["verify", "blake3-public-values"] }
+zkm-zkvm = { git = "https://github.com/blake-pro/Ziren", branch = "feat/binary-whir-blake3-rebased", features = ["verify"] }
 
 # Statically turns off logging
 tracing = { version = "0.1", features = ["max_level_trace"] }
@@ -23,3 +23,9 @@ bitcoin = { version = "0.32.6", features = ["serde", "rand", "secp-recovery"] }
 alloy-primitives = { version = "1.0.0", features = ["sha3-keccak", "map-foldhash", "serde"], default-features = false }
 #revm = { git = "https://github.com/ziren-patches/revm", branch = "patch-31.0.2", features = ["serde", "bn"], default-features = false }
 sha2 = "0.10.9"
+
+[features]
+imm-wrap-vk = [
+    "zkm-zkvm/imm-wrap-vk",
+    "bitcoin-light-client-circuit/imm-wrap-vk",
+]

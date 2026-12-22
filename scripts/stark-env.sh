@@ -1,6 +1,6 @@
 # Source from the repository root before building the Watchtower or Operator.
 # The Commit guest has no dependency on the authorization value it supplies.
-unset ZKM_IMM_WRAP_VK BITVM_COMPRESSED_COMMIT_PROGRAM_ID
+unset BITVM_COMPRESSED_COMMIT_PROGRAM_ID
 if [[ "${ZKM_SKIP_PROGRAM_BUILD:-}" == true ]]; then
     echo "STARK builds require fresh guests" >&2
     return 1

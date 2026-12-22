@@ -49,7 +49,8 @@ For continuous proof generation and task recovery, use the
 [Proof Builder](../proof-builder-rpc/README.md). For complete local bridge
 scenarios, use the [end-to-end suite](../localnet/e2e/README.md).
 
-The two lockfiles pin Ziren commit `89896adc`. Until it is published, a
+The two lockfiles track Ziren branch `feat/binary-whir-blake3-rebased`
+(currently pinned at `aadaf2e7`). Until it is published, a
 clean machine needs a local checkout containing that commit. For a sibling
 `Ziren` checkout, set these variables before the build in a fresh shell.
 This preserves the Git source identity used by the guest builds.

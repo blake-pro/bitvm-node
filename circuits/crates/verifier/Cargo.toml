@@ -11,5 +11,8 @@ zkm-verifier = { workspace = true }
 [target.'cfg(target_os = "zkvm")'.dependencies]
 zkm-zkvm = { workspace = true }
 
+[features]
+imm-wrap-vk = ["zkm-verifier/imm-wrap-vk"]
+
 [lints]
 workspace = true

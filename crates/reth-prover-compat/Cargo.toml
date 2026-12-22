@@ -5,4 +5,4 @@ edition = "2024"
 publish = false
 
 [dependencies]
-ziren-prover = { package = "zkm-prover", git = "https://github.com/blake-pro/Ziren", rev = "89896adc37ff4a6f05ab198f9053e7292f9d5aa8" }
+ziren-prover = { package = "zkm-prover", git = "https://github.com/blake-pro/Ziren", branch = "feat/binary-whir-blake3-rebased" }
