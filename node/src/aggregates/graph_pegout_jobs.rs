@@ -799,6 +799,50 @@ async fn assert_timeout(deps: &JobDeps, graph: &BitvmGcGraph) -> Result<Step> {
     broadcast_pending(deps, "AssertTimeout")
 }
 
+/// What CommitPubin, the ACKs and Reveal 0 say about the public inputs.
+enum PublicInputs {
+    Mismatch {
+        acks: Vec<Vec<u8>>,
+        guest: Vec<Vec<u8>>,
+    },
+    Consistent,
+    /// The evidence is not final yet: no confirmed CommitPubin, or ACK branches still open.
+    Pending(&'static str),
+    Failed(anyhow::Error),
+}
+
+async fn public_inputs(
+    btc: &client::btc_chain::BTCClient,
+    graph: &BitvmGcGraph,
+    reveal_zero: &[Vec<u8>],
+) -> Result<PublicInputs> {
+    let e =
+        graph.watchtower_challenge_init.connector_e_input().map_err(|e| anyhow!("{e}"))?.outpoint;
+    let Some((spent, _, input)) = outpoint_spent_txin(btc, &e.txid, e.vout.into()).await? else {
+        return Ok(PublicInputs::Pending("waiting for CommitPubin"));
+    };
+    if spent == graph.operator_commit_timeout.tx().compute_txid()
+        || input.previous_output != e
+        || !tx_confirmed(btc, &spent).await?
+    {
+        return Ok(PublicInputs::Pending("no confirmed CommitPubin"));
+    }
+    let timeouts = graph
+        .watchtower_challenge_timeouts
+        .iter()
+        .map(|t| t.tx().compute_txid())
+        .collect::<Vec<_>>();
+    let (inputs, settled) = collect_ack_txins(btc, &e.txid, &timeouts).await?;
+    let (acks, guest) = public_evidence(graph, &input, &inputs)?;
+    Ok(if public_mismatch(graph, &acks, &guest, reveal_zero)? {
+        PublicInputs::Mismatch { acks, guest }
+    } else if settled {
+        PublicInputs::Consistent
+    } else {
+        PublicInputs::Pending("waiting for ACK evidence")
+    })
+}
+
 async fn disprove(deps: &JobDeps, graph: &BitvmGcGraph, complete: Txid) -> Result<Step> {
     let btc = &deps.btc_client;
     let p = &graph.publication;
@@ -821,43 +865,40 @@ async fn disprove(deps: &JobDeps, graph: &BitvmGcGraph, complete: Txid) -> Resul
         reveals.push(btc.get_tx(&id).await?.context("confirmed Reveal unavailable")?);
     }
     let stacks = p.reveal_stacks(&reveals)?;
-    let rt = StarkRuntime::get()?;
-    let m = &slot.manifest;
-    let label = rt.verify_async(m.clone(), Some(stacks.clone())).await?;
-    let (acks, guest);
-    let evidence = if let Some(label) = label {
-        Evidence::Reject(label)
+    let id = graph.parameters.graph_id;
+    // Leaf 2 needs only Reveal 0, CommitPubin and the ACKs. Decide it first and
+    // on its own, so that no GC evaluation failure (reclaimed or corrupt tables,
+    // a busy job slot, an Operator-forced error) can keep a mismatch from D.
+    let public = match public_inputs(btc, graph, &stacks[0]).await {
+        Ok(public) => public,
+        Err(error) => {
+            alert("public_evidence_failed");
+            warn!(graph_id=%id, %error, "public-input evidence unavailable");
+            PublicInputs::Failed(error)
+        }
+    };
+    let (label, evidence) = if let PublicInputs::Mismatch { acks, guest } = &public {
+        (None, Evidence::PublicMismatch { acks, guest, reveal_zero: &reveals[0] })
     } else {
-        let e = graph
-            .watchtower_challenge_init
-            .connector_e_input()
-            .map_err(|e| anyhow!("{e}"))?
-            .outpoint;
-        let Some((spent, _, input)) = outpoint_spent_txin(btc, &e.txid, e.vout.into()).await?
-        else {
-            return after_blocks(deps, "waiting for CommitPubin", 1);
-        };
-        if spent == graph.operator_commit_timeout.tx().compute_txid()
-            || input.previous_output != e
-            || !tx_confirmed(btc, &spent).await?
-        {
-            return after_blocks(deps, "no confirmed CommitPubin", 1);
-        }
-        let timeouts = graph
-            .watchtower_challenge_timeouts
-            .iter()
-            .map(|t| t.tx().compute_txid())
-            .collect::<Vec<_>>();
-        let (inputs, settled) = collect_ack_txins(btc, &e.txid, &timeouts).await?;
-        (acks, guest) = public_evidence(graph, &input, &inputs)?;
-        if !public_mismatch(graph, &acks, &guest, &stacks[0])? {
-            if !settled {
-                return after_blocks(deps, "waiting for ACK evidence", 1);
+        let rt = StarkRuntime::get()?;
+        match rt.verify_async(slot.manifest.clone(), Some(stacks)).await {
+            Ok(Some(label)) => (Some(label), Evidence::Reject(label)),
+            Ok(None) => {
+                return match public {
+                    PublicInputs::Pending(reason) => after_blocks(deps, reason, 1),
+                    PublicInputs::Failed(error) => Err(error),
+                    _ => {
+                        info!(graph_id=%id,"valid proof and matching public inputs");
+                        Step::ignore("valid proof and matching public inputs")
+                    }
+                };
             }
-            info!(graph_id=%graph.parameters.graph_id,"valid proof and matching public inputs");
-            return Step::ignore("valid proof and matching public inputs");
+            Err(error) => {
+                alert("gc_evaluation_failed");
+                warn!(graph_id=%id, %error, "GC evaluation failed; the reject-label path is unavailable");
+                return Err(error.context("GC evaluation failed"));
+            }
         }
-        Evidence::PublicMismatch { acks: &acks, guest: &guest, reveal_zero: &reveals[0] }
     };
     let key = VerifierMasterKey::new(get_bitvm_key()?).master_keypair();
     let address = node_p2wsh_address(get_network(), &key.public_key().into());
@@ -1150,7 +1191,9 @@ async fn prover_assert(deps: &JobDeps, graph: BitvmGcGraph) -> Result<Step> {
     if let Some(step) = present(deps, &presence_of(btc, &complete).await?, "Complete") {
         return step;
     }
-    match presence_of(btc, &funding).await? {
+    // Funding starts the AssertTimeout clock and delaying it carries no penalty, so it
+    // is built here but broadcast only once the proof is checked, frozen and signed.
+    let unfunded = match presence_of(btc, &funding).await? {
         Presence::Absent => {
             let a = graph.kickoff.connector_a_input().map_err(|e| anyhow!("{e}"))?.outpoint;
             let Some(spender) = outpoint_spent_confirmed(btc, &a.txid, a.vout.into()).await? else {
@@ -1165,18 +1208,21 @@ async fn prover_assert(deps: &JobDeps, graph: BitvmGcGraph) -> Result<Step> {
                 signature: bitcoin::secp256k1::SECP256K1.sign_schnorr(&template.message(0)?, &key),
                 sighash_type: bitcoin::TapSighashType::All,
             };
-            broadcast_tx(btc, &template.finalize(&[signature], &[])?).await?;
-            return broadcast_pending(deps, "Funding");
+            Some(template.finalize(&[signature], &[])?)
         }
         Presence::Mempool => return after_blocks(deps, "waiting for Funding", 1),
-        Presence::Confirmed => {}
-    }
-    let gate = p.timeout.unsigned().input[0].previous_output;
-    if let Some(step) =
-        settled_by(deps, &spend_of(btc, &funding, gate.vout.into()).await?, "completion gate")
-    {
-        return step;
-    }
+        Presence::Confirmed => {
+            let gate = p.timeout.unsigned().input[0].previous_output;
+            if let Some(step) = settled_by(
+                deps,
+                &spend_of(btc, &funding, gate.vout.into()).await?,
+                "completion gate",
+            ) {
+                return step;
+            }
+            None
+        }
+    };
     let signing = signing_context(deps, &graph)?;
     let mut confirmed = HashSet::new();
     let mut outpoints = Vec::new();
@@ -1203,6 +1249,15 @@ async fn prover_assert(deps: &JobDeps, graph: BitvmGcGraph) -> Result<Step> {
         return Step::ignore("CommitTimeout confirmed");
     }
     if !signing.assert_started().await? {
+        // The WOTS keys are derived from the master key and outlive the journal. A
+        // Reveal that is already public without a journal row (database rolled back,
+        // restored from a snapshot or wiped) was signed over bytes this node no longer
+        // has: freezing a fresh proof would sign a second message with the same keys.
+        if missing.len() != p.reveals.len() {
+            alert("wots_journal_missing");
+            error!(graph_id=%id, published = p.reveals.len() - missing.len(), "Reveal already published but the Assert signing record is missing; refusing to sign");
+            bail!("Assert signing record missing for a published Reveal; manual recovery required");
+        }
         let proof = match get_operator_proof(
             &deps.local_db,
             &deps.http_client,
@@ -1223,14 +1278,22 @@ async fn prover_assert(deps: &JobDeps, graph: BitvmGcGraph) -> Result<Step> {
             }
             ProofPoll::Cancelled => return Step::ignore("operator proof cancelled"),
         };
-        signing
-            .freeze_assert(AssertFreeze {
-                proof: &proof.proof,
-                tape: &proof.tape,
-                public: &proof.public,
-                outpoints: &outpoints,
-            })
-            .await?;
+        let freeze = AssertFreeze {
+            proof: &proof.proof,
+            tape: &proof.tape,
+            public: &proof.public,
+            outpoints: &outpoints,
+        };
+        // Evaluate the candidate before it is frozen: once frozen, the one-time keys
+        // are bound to these bytes and a rejected assignment could not be replaced.
+        let stacks = signing.candidate(&freeze, &key.secret_key().secret_bytes())?;
+        let m = graph.parameters.gc_data[0].manifest.clone();
+        if StarkRuntime::get()?.verify_async(m, Some(stacks)).await?.is_some() {
+            alert("operator_proof_rejected");
+            error!(graph_id=%id, "operator proof is rejected by the garbled verifier; not frozen");
+            return Step::ignore("operator proof rejected by local GC evaluation");
+        }
+        signing.freeze_assert(freeze).await?;
     }
     let scope = signing.sign_assert(&key.secret_key().secret_bytes()).await?;
     let shards = signing
@@ -1239,19 +1302,9 @@ async fn prover_assert(deps: &JobDeps, graph: BitvmGcGraph) -> Result<Step> {
         .into_iter()
         .map(|s| (s.outpoint, s.witness))
         .collect::<HashMap<_, _>>();
-    if missing.len() == p.reveals.len() {
-        let stacks = outpoints
-            .iter()
-            .map(|o| -> Result<_> {
-                Ok(bincode::deserialize(shards.get(o).context("missing signed shard")?)?)
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let rt = StarkRuntime::get()?;
-        let m = graph.parameters.gc_data[0].manifest.clone();
-        anyhow::ensure!(
-            rt.verify_async(m, Some(stacks)).await?.is_none(),
-            "operator assignment rejected"
-        );
+    if let Some(funding) = unfunded {
+        broadcast_tx(btc, &funding).await?;
+        return broadcast_pending(deps, "Funding");
     }
     let mut sigs = graph.assert_sigs.as_slice();
     for t in &p.reveals {

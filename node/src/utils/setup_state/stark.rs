@@ -105,7 +105,25 @@ impl<'a> StarkSigning<'a> {
         Ok(scope)
     }
 
-    /// Freeze the proof bytes even if a later proof has exactly the same public values.
+    /// Sign a candidate in memory so the caller can evaluate it before `freeze_assert`.
+    /// Nothing is persisted and the stacks must not leave the process: the only
+    /// publishable witness is still the one read back from the journal.
+    pub fn candidate(
+        &self,
+        input: &AssertFreeze<'_>,
+        master: &Digest,
+    ) -> Result<Vec<Vec<Vec<u8>>>> {
+        let network = stark_network()?;
+        self.graph.validate(Some(&network))?;
+        let message = self.circuit.encode(input.tape, input.public)?;
+        Operator::derive(Some(&network), self.graph, master)?.sign_frozen(
+            Some(&network),
+            self.manifest,
+            input.public,
+            &message,
+        )
+    }
+
     pub async fn freeze_assert(&self, input: AssertFreeze<'_>) -> Result<WotsScope> {
         self.graph.validate(Some(&stark_network()?))?;
         ensure!(!input.proof.is_empty(), "empty final proof");

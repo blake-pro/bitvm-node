@@ -3,9 +3,7 @@ use crate::{
     types::BitvmGcGraph,
 };
 use anyhow::{Result, bail};
-use bitcoin::{
-    Address, Amount, Network, ScriptBuf, Transaction, TxIn, TxOut, Witness, script::read_scriptint,
-};
+use bitcoin::{Address, Amount, Network, ScriptBuf, Transaction, TxIn, TxOut, Witness};
 use bitvm::chunk::api::type_conversion_utils::RawWitness;
 use goat::{
     assert_scripts::PROVER_SIG_LEN,
@@ -189,6 +187,23 @@ pub fn public_evidence(
     Ok((ack_preimages, operator_commit_pubin_witness))
 }
 
+/// A Wots96 digit as the ConnectorE and D leaf-2 scripts read it. The
+/// on-chain verifier takes a script number of at most 4 bytes, minimal
+/// encoding being policy only, and clamps it with `OP_MIN 255`. A confirmed
+/// CommitPubin can therefore carry 300 for the byte 0xff, and this must read
+/// it as the script does or the Operator could hide a mismatch behind a
+/// decoding error. Negative digits fail `OP_PICK` and cannot be confirmed.
+fn wots96_digit(item: &[u8]) -> Result<u8> {
+    anyhow::ensure!(item.len() <= 4, "Wots96 digit exceeds 4 bytes");
+    let Some((&last, _)) = item.split_last() else { return Ok(0) };
+    let magnitude = item.iter().enumerate().fold(0u32, |acc, (i, &b)| {
+        let b = if i + 1 == item.len() { b & 0x7f } else { b };
+        acc | (u32::from(b) << (8 * i))
+    });
+    anyhow::ensure!(last & 0x80 == 0 || magnitude == 0, "negative Wots96 digit");
+    Ok(magnitude.min(255) as u8)
+}
+
 /// Compare the guest witness with all 256 digest bits and the ACKs available so far.
 pub fn public_mismatch(
     graph: &BitvmGcGraph,
@@ -196,7 +211,8 @@ pub fn public_mismatch(
     guest: &[Vec<u8>],
     first: &[Vec<u8>],
 ) -> Result<bool> {
-    use crate::stark_gc::input_scheme::AssertInputScheme;
+    use crate::stark_gc::{input_scheme::PUBLIC_CHUNKS, wots_translation};
+    use anyhow::Context;
     use bitcoin::hashes::{Hash, hash160};
     anyhow::ensure!(
         guest.len() == PROVER_SIG_LEN && acks.len() == graph.parameters.watchtower_pubkeys.len(),
@@ -204,7 +220,7 @@ pub fn public_mismatch(
     );
     let mut public = [0u8; 96];
     for (byte, pair) in public.iter_mut().rev().zip(guest.chunks_exact(2)) {
-        *byte = read_scriptint(&pair[1])?.try_into()?;
+        *byte = wots96_digit(&pair[1])?;
     }
     if public[32..64] != graph.publication.constant {
         return Ok(true);
@@ -217,7 +233,16 @@ pub fn public_mismatch(
             return Ok(true);
         }
     }
-    let sig = graph.parameters.gc_data[0].manifest.statement.layout.parse_shard(0, first)?;
+    // D leaf 2 reads only the public chunks, the top of Reveal 0's first stack.
+    // Parse the same slice, so nothing in the proof chunks can hide a mismatch.
+    let layout = &graph.parameters.gc_data[0].manifest.statement.layout;
+    layout.validate()?;
+    let start = first
+        .len()
+        .checked_sub(2 * wots_translation::CHAINS * PUBLIC_CHUNKS)
+        .context("missing public chunks")?;
+    let sig = wots_translation::Signature::from_stack(&first[start..], PUBLIC_CHUNKS)
+        .context("invalid public WOTS stack")?;
     let digest = blake3::hash(&public);
     Ok((0..256).any(|i| {
         ((sig.values[i / 24][i % 24 / 3] >> (i % 3)) & 1)
@@ -244,6 +269,25 @@ mod tests {
         transactions::base::Input,
         wots::{Wots, Wots96},
     };
+
+    #[test]
+    fn wots96_digit_reads_what_the_script_accepts() {
+        // Minimal digits, and negative zero.
+        assert_eq!(wots96_digit(&[]).unwrap(), 0);
+        assert_eq!(wots96_digit(&[0x80]).unwrap(), 0);
+        assert_eq!(wots96_digit(&[0x7f]).unwrap(), 127);
+        assert_eq!(wots96_digit(&[0xff, 0x00]).unwrap(), 255);
+        // `OP_MIN 255` clamps: 300 and 65536 both sign the byte 0xff.
+        assert_eq!(wots96_digit(&[0x2c, 0x01]).unwrap(), 255);
+        assert_eq!(wots96_digit(&[0x00, 0x00, 0x01]).unwrap(), 255);
+        // Non-minimal encodings are consensus-valid in tapscript.
+        assert_eq!(wots96_digit(&[0x07, 0x00]).unwrap(), 7);
+        assert_eq!(wots96_digit(&[0x07, 0x00, 0x00, 0x00]).unwrap(), 7);
+        // Negative digits and five-byte numbers cannot pass the script.
+        assert!(wots96_digit(&[0x81]).is_err());
+        assert!(wots96_digit(&[0x01, 0x80]).is_err());
+        assert!(wots96_digit(&[0, 0, 0, 0, 0]).is_err());
+    }
 
     #[test]
     fn script_path_txin_drops_annex_and_checks_leaf_script() {

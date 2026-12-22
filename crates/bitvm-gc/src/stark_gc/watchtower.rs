@@ -145,11 +145,15 @@ impl EnvelopeCommit {
         };
         let mut prev = vec![coin.clone(), self.tx.output[0].clone()];
         payment.fund(&mut tx, &mut prev)?;
+        // The proof lives in input 1's witness, so the connector signature must commit
+        // to every input. Under ANYONECANPAY anyone could lift this witness onto a
+        // transaction without the envelope, spend the connector and have the guest
+        // ignore the challenge.
         populate_taproot_input_witness_default(
             &mut tx,
             &prev,
             0,
-            TapSighashType::AllPlusAnyoneCanPay,
+            TapSighashType::All,
             &connector.generate_taproot_spend_info(),
             &connector.generate_taproot_leaf_script(0),
             &vec![key],
@@ -165,5 +169,97 @@ impl EnvelopeCommit {
         );
         ensure!(tx.weight().to_wu() <= 400_000, "oversized WatchtowerChallenge");
         Ok(tx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bitcoin::{
+        TapLeafHash,
+        hashes::Hash,
+        secp256k1::{Message, SECP256K1, SecretKey},
+        sighash::{Prevouts, SighashCache},
+        taproot::LeafVersion,
+    };
+
+    /// Replacing the envelope input must invalidate the connector signature.
+    #[test]
+    fn connector_signature_commits_to_the_envelope_input() {
+        let tower = Keypair::from_secret_key(SECP256K1, &SecretKey::from_slice(&[7; 32]).unwrap());
+        let key = tower.x_only_public_key().0;
+        let locks = crate::timelocks::default_timelock_config(Network::Regtest);
+        let connector = WatchtowerChallengeConnector::new(Network::Regtest, &key, &key, &locks);
+        let address =
+            Address::p2wpkh(&bitcoin::CompressedPublicKey(tower.public_key()), Network::Regtest);
+        let coin =
+            |sat| TxOut { value: Amount::from_sat(sat), script_pubkey: address.script_pubkey() };
+        let wci = Transaction {
+            version: Version::TWO,
+            lock_time: absolute::LockTime::ZERO,
+            input: vec![],
+            output: vec![TxOut {
+                value: Amount::from_sat(DUST_AMOUNT),
+                script_pubkey: connector.generate_taproot_address().script_pubkey(),
+            }],
+        };
+        let funds = (OutPoint::new(bitcoin::Txid::from_byte_array([1; 32]), 0), coin(100_000));
+        let commit = EnvelopeCommit::new(
+            [3; 16],
+            key,
+            &[0; PUBLIC_INPUTS_SIZE],
+            &[9; 32],
+            "test",
+            &[5; 64],
+            Payment { payer_inputs: &[funds], change: &address, fee: Amount::from_sat(500) },
+        )
+        .unwrap();
+        let change = commit.unsigned().output[1].clone();
+        let payer = (OutPoint::new(commit.unsigned().compute_txid(), 1), change.clone());
+        let tx = commit
+            .reveal(
+                &tower,
+                &connector,
+                &wci,
+                0,
+                Payment { payer_inputs: &[payer], change: &address, fee: Amount::from_sat(1_000) },
+            )
+            .unwrap();
+
+        let item = tx.input[0].witness.iter().next().unwrap();
+        let signature = bitcoin::taproot::Signature::from_slice(item).unwrap();
+        assert_eq!(signature.sighash_type, TapSighashType::All);
+
+        let script = connector.generate_taproot_leaf_script(0);
+        let leaf = TapLeafHash::from_script(&script, LeafVersion::TapScript);
+        let verifies = |tx: &Transaction, prev: &[TxOut]| {
+            let hash = SighashCache::new(tx)
+                .taproot_script_spend_signature_hash(
+                    0,
+                    &Prevouts::All(prev),
+                    leaf,
+                    signature.sighash_type,
+                )
+                .unwrap();
+            SECP256K1
+                .verify_schnorr(
+                    &signature.signature,
+                    &Message::from_digest(hash.to_byte_array()),
+                    &key,
+                )
+                .is_ok()
+        };
+        let prev = [wci.output[0].clone(), commit.unsigned().output[0].clone(), change];
+        assert!(verifies(&tx, &prev));
+
+        // The stripping attempt: same connector witness and outputs, but the envelope
+        // and payer inputs replaced by one of the attacker's own.
+        let mut stripped = tx.clone();
+        stripped.input.truncate(1);
+        stripped.input.push(generate_default_tx_in(&Input {
+            outpoint: OutPoint::new(bitcoin::Txid::from_byte_array([2; 32]), 0),
+            amount: Amount::from_sat(50_000),
+        }));
+        assert!(!verifies(&stripped, &[wci.output[0].clone(), coin(50_000)]));
     }
 }

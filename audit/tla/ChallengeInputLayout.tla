@@ -76,9 +76,10 @@ VARIABLES
     annex,      \* whether the connector witness carries an annex
     phase,      \* "Build" -> "Signed" -> "Mined"
     sig,        \* the message the watchtower signed
-    signedIdx   \* connector input index at signing time
+    signedIdx,  \* connector input index at signing time
+    signedIns   \* the inputs at signing time
 
-vars == <<ins, outs, nextId, sigType, annex, phase, sig, signedIdx>>
+vars == <<ins, outs, nextId, sigType, annex, phase, sig, signedIdx, signedIns>>
 
 \* Index of the connector input (Iterator::position in propose_longest_chain;
 \* an outpoint is spent at most once, so it is unique).
@@ -110,6 +111,7 @@ Init ==
     /\ phase = "Build"
     /\ sig = NoSig
     /\ signedIdx = 0
+    /\ signedIns = <<>>
 
 \* The watchtower (before signing) or any fee payer (after signing) adds a
 \* fee input at any position. After signing this only keeps the signature
@@ -119,7 +121,7 @@ AddInput(p) ==
     /\ Len(ins) < MaxInputs
     /\ ins' = InsertAt(ins, p, nextId)
     /\ nextId' = nextId + 1
-    /\ UNCHANGED <<outs, sigType, annex, phase, sig, signedIdx>>
+    /\ UNCHANGED <<outs, sigType, annex, phase, sig, signedIdx, signedIns>>
 
 \* Same for an output (change, or the output paired with a shifted
 \* SINGLE|ANYONECANPAY input).
@@ -128,13 +130,26 @@ AddOutput(p) ==
     /\ Len(outs) < MaxOutputs
     /\ outs' = InsertAt(outs, p, nextId)
     /\ nextId' = nextId + 1
-    /\ UNCHANGED <<ins, sigType, annex, phase, sig, signedIdx>>
+    /\ UNCHANGED <<ins, sigType, annex, phase, sig, signedIdx, signedIns>>
+
+\* Anyone who sees the signed transaction may swap a non-connector input, such
+\* as the envelope that carries the proof, for an input of their own. This is
+\* the stripping attack: the connector is spent by a transaction the guest
+\* authenticates and then ignores. Fresh ids are bounded to keep TLC finite.
+ReplaceInput(p) ==
+    /\ phase = "Signed"
+    /\ ins[p] # Conn
+    /\ nextId <= 2 * (MaxInputs + MaxOutputs)
+    /\ ins' = [ins EXCEPT ![p] = nextId]
+    /\ nextId' = nextId + 1
+    /\ UNCHANGED <<outs, sigType, annex, phase, sig, signedIdx, signedIns>>
 
 Sign ==
     /\ phase = "Build"
     /\ Signable(ins, outs, ConnIdx, sigType)
     /\ sig' = Msg(ins, outs, ConnIdx, sigType, annex)
     /\ signedIdx' = ConnIdx
+    /\ signedIns' = ins
     /\ phase' = "Signed"
     /\ UNCHANGED <<ins, outs, nextId, sigType, annex>>
 
@@ -149,11 +164,12 @@ Mine ==
     /\ phase = "Signed"
     /\ ConsensusValid
     /\ phase' = "Mined"
-    /\ UNCHANGED <<ins, outs, nextId, sigType, annex, sig, signedIdx>>
+    /\ UNCHANGED <<ins, outs, nextId, sigType, annex, sig, signedIdx, signedIns>>
 
 Next ==
     \/ \E p \in 1..(Len(ins) + 1) : AddInput(p)
     \/ \E p \in 1..(Len(outs) + 1) : AddOutput(p)
+    \/ \E p \in 1..Len(ins) : ReplaceInput(p)
     \/ Sign
     \/ Mine
 
@@ -199,6 +215,12 @@ ValidChallengeProvable == Mined => CircuitAccepts
 \* the connector after signing (the fee input has to be there before).
 NonAcpLayoutFrozen ==
     (Mined /\ sigType \notin AcpTypes) => ConnIdx = signedIdx
+
+\* The STARK reveal signs the connector with ALL (stark_gc/watchtower.rs), so
+\* the mined transaction spends exactly the inputs the watchtower signed: the
+\* envelope cannot be replaced. This fails for every ANYONECANPAY type.
+EnvelopeInputBound ==
+    (Mined /\ sigType \notin AcpTypes) => ins = signedIns
 
 \* Compact headers contain a zero-based input index. The guest authenticates
 \* the script and prevout at that exact index, even when ACP moves the connector.
