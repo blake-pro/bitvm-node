@@ -589,6 +589,59 @@ fn malicious_watchtower_keypath_dos_is_deterministically_ignored() {
     );
 }
 
+/// A Watchtower cannot make the Operator pay for the previous transactions of a
+/// challenge with many inputs: the guest ignores it and accepts no such evidence.
+#[test]
+fn oversized_challenge_is_ignored_without_previous_transactions() {
+    use bitcoin_light_client_circuit::watchtower_envelope::MAX_WATCHTOWER_CHALLENGE_INPUTS;
+
+    let (init_tx, keys) = build_init_tx(1);
+    let xonlys: Vec<[u8; 32]> = keys.iter().map(|k| k.1.serialize()).collect();
+    let (mut oversized, prev_txs) =
+        build_malicious_keypath_challenge(0, &init_tx, &keys[0], TEST_GRAPH_ID);
+    while oversized.input.len() <= MAX_WATCHTOWER_CHALLENGE_INPUTS {
+        oversized.input.push(TxIn {
+            previous_output: OutPoint {
+                txid: Txid::from_byte_array([0xEE; 32]),
+                vout: oversized.input.len() as u32,
+            },
+            ..Default::default()
+        });
+    }
+    let (_, challenge, mmr) = build_single_challenge_env(oversized, vec![], 0);
+
+    let mut bits = [false; 256];
+    bits[0] = true;
+    let verify = |challenge: &IndexedWatchtowerStarkChallenge| {
+        verify_watchtower_stark_challenges(
+            &bits,
+            std::slice::from_ref(challenge),
+            &mmr,
+            1,
+            init_tx.compute_txid().to_byte_array(),
+            Some(&init_tx),
+            &xonlys,
+            TEST_GRAPH_ID,
+            [0x77; 32],
+            TEST_GENESIS,
+            U256::from(100u64).to_be_bytes(),
+            10,
+        )
+    };
+    assert_eq!(
+        verify(&challenge).unwrap(),
+        vec![WatchtowerChallengeVerdict::Ignored(WatchtowerIgnoreReason::TooManyInputs)]
+    );
+
+    // The Operator may not smuggle evidence in for a challenge the guest ignores.
+    let mut with_evidence = challenge.clone();
+    with_evidence.previous_transactions = prev_txs;
+    assert!(matches!(
+        verify(&with_evidence).unwrap_err(),
+        WatchtowerBatchError::Evidence(WatchtowerEvidenceError::InvalidPreviousTransactions(_))
+    ));
+}
+
 #[test]
 fn malicious_operator_stripping_witness_or_forging_wtxid_is_rejected() {
     let (init_tx, keys) = build_init_tx(1);

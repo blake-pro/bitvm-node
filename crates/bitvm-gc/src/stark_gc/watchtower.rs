@@ -167,6 +167,10 @@ impl EnvelopeCommit {
             &self.script,
             &vec![key],
         );
+        ensure!(
+            tx.input.len() <= MAX_WATCHTOWER_CHALLENGE_INPUTS,
+            "too many WatchtowerChallenge inputs: the Operator guest would ignore it"
+        );
         ensure!(tx.weight().to_wu() <= 400_000, "oversized WatchtowerChallenge");
         Ok(tx)
     }

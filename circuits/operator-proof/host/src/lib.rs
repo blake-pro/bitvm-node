@@ -320,22 +320,37 @@ pub async fn fetch_target_block_and_watchtower_tx(
     for (node_index, txid) in indexed_watchtower_inputs {
         tracing::info!("watchtower challenge txid: {txid}");
         let (block_height, block, txn) = btc_client.confirmed_witness_block(&txid).await?;
-        let mut previous_transactions = Vec::with_capacity(txn.input.len());
-        for input in &txn.input {
-            let previous = if input.previous_output.txid == watchtower_challenge_init_txid {
-                watchtower_challenge_init_txn
-                    .as_ref()
-                    .context("missing challenge init transaction")?
-                    .clone()
-            } else {
-                btc_client.get_tx(&input.previous_output.txid).await?.with_context(|| {
-                    format!("missing challenge previous transaction {}", input.previous_output.txid)
-                })?
-            };
-            previous_transactions.push(previous);
-        }
-        bitcoin_light_client_circuit::checked_transaction_prevouts(&txn, &previous_transactions)
+        // One copy of each distinct previous transaction, without its witness: the guest
+        // only needs the txid and the outputs. An oversized challenge is ignored by the
+        // guest and needs none.
+        let mut previous_transactions = Vec::new();
+        let oversized = txn.input.len()
+            > bitcoin_light_client_circuit::watchtower_envelope::MAX_WATCHTOWER_CHALLENGE_INPUTS;
+        if oversized {
+            tracing::warn!(%txid, inputs = txn.input.len(), "watchtower challenge has too many inputs; the guest ignores it");
+        } else {
+            for previous_txid in bitcoin_light_client_circuit::distinct_previous_txids(&txn) {
+                let mut previous = if previous_txid == watchtower_challenge_init_txid {
+                    watchtower_challenge_init_txn
+                        .as_ref()
+                        .context("missing challenge init transaction")?
+                        .clone()
+                } else {
+                    btc_client.get_tx(&previous_txid).await?.with_context(|| {
+                        format!("missing challenge previous transaction {previous_txid}")
+                    })?
+                };
+                for input in &mut previous.input {
+                    input.witness.clear();
+                }
+                previous_transactions.push(previous);
+            }
+            bitcoin_light_client_circuit::checked_transaction_prevouts(
+                &txn,
+                &previous_transactions,
+            )
             .map_err(anyhow::Error::msg)?;
+        }
         watchtower_challenge_witnesses.push((
             node_index,
             block_height,

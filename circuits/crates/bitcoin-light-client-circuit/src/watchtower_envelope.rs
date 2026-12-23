@@ -37,6 +37,15 @@ pub const MAX_TAPSCRIPT_PUSH_BYTES: usize = 520;
 /// Maximum Watchtower envelope payload accepted by `operator-guest` (512 KiB).
 pub const MAX_WATCHTOWER_ENVELOPE_BYTES: usize = 512 * 1024;
 
+/// Maximum number of inputs of a WatchtowerChallenge the `operator-guest` will examine.
+///
+/// The guest needs the full previous transaction of every input to check the connector
+/// signature, so the Operator's evidence grows with the input count. The honest layout
+/// uses three inputs (connector, envelope, one fee input). A Watchtower that publishes
+/// a challenge with more inputs than this has it ignored, with no previous transactions
+/// supplied, instead of making the Operator pay for them.
+pub const MAX_WATCHTOWER_CHALLENGE_INPUTS: usize = 8;
+
 /// Compact single-`OP_RETURN` header length (56 bytes <= 80B standard `OP_RETURN` limit):
 /// `magic(4) || graph_id(16) || envelope_blake3(32) || envelope_input_index(2) || envelope_inputs(2)`.
 pub const COMPACT_OP_RETURN_HEADER_LEN: usize = 4 + GRAPH_ID_SIZE + 32 + 2 + 2;
@@ -46,7 +55,9 @@ pub const COMPACT_OP_RETURN_HEADER_LEN: usize = 4 + GRAPH_ID_SIZE + 32 + 2 + 2;
 pub struct IndexedWatchtowerStarkChallenge {
     pub node_index: u16,
     pub witness_spv: WitnessSPV,
-    /// Full previous transaction for every input of the WatchtowerChallenge tx, in input order.
+    /// Each distinct previous transaction of the WatchtowerChallenge tx once, in the order
+    /// its inputs first spend them (see `checked_transaction_prevouts`). Empty when the
+    /// transaction has more than `MAX_WATCHTOWER_CHALLENGE_INPUTS` inputs.
     pub previous_transactions: Vec<Transaction>,
 }
 
@@ -78,6 +89,7 @@ pub enum WatchtowerEvidenceError {
 /// (prevents malicious Watchtower DoS).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WatchtowerIgnoreReason {
+    TooManyInputs,
     MissingOrMalformedHeader,
     InvalidEnvelopeInputRange,
     EnvelopeOverlapsConnector,
@@ -413,6 +425,19 @@ pub fn verify_watchtower_stark_challenge(
         .iter()
         .position(|input| input.previous_output == expected_outpoint)
         .ok_or(WatchtowerEvidenceError::MissingConnectorSpend)?;
+    // The transaction is authenticated by wtxid and spends the Watchtower's connector. The
+    // Watchtower signs that input with SIGHASH_ALL, which fixes the input list, so the
+    // input count is the Watchtower's own choice and nobody else can raise it. Ignore an
+    // oversized transaction before asking for any previous transaction: that evidence
+    // would otherwise be the Operator's cost.
+    if tx.input.len() > MAX_WATCHTOWER_CHALLENGE_INPUTS {
+        if !challenge.previous_transactions.is_empty() {
+            return Err(WatchtowerEvidenceError::InvalidPreviousTransactions(
+                "previous transactions supplied for an oversized challenge",
+            ));
+        }
+        return Ok(WatchtowerChallengeVerdict::Ignored(WatchtowerIgnoreReason::TooManyInputs));
+    }
     let prev_outs = checked_transaction_prevouts(tx, &challenge.previous_transactions)
         .map_err(WatchtowerEvidenceError::InvalidPreviousTransactions)?;
 

@@ -38,5 +38,5 @@ alloy-primitives-v1-4-1 = { git = "https://github.com/ziren-patches/core.git", p
 #bitcoin = { git = "https://github.com/ProjectZKM/rust-bitcoin", branch = "patch-0.32.7" }
 
 [patch."https://github.com/ProjectZKM/Ziren"]
-zkm-zkvm = { git = "https://github.com/blake-pro/Ziren", branch = "feat/binary-whir-blake3-rebased" }
-zkm-lib = { git = "https://github.com/blake-pro/Ziren", branch = "feat/binary-whir-blake3-rebased" }
+zkm-zkvm = { git = "https://github.com/blake-pro/Ziren", rev = "aadaf2e7cc04abe4f5f5b2de2b4b512d25133458" }
+zkm-lib = { git = "https://github.com/blake-pro/Ziren", rev = "aadaf2e7cc04abe4f5f5b2de2b4b512d25133458" }

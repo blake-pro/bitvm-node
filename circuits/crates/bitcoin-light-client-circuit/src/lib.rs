@@ -103,28 +103,58 @@ pub struct OperatorPublicOutputs {
 }
 
 /// Bind every sighash prevout to the txid/vout committed by the spending transaction.
+///
+/// `previous_transactions` holds each distinct previous transaction once, in the order
+/// the inputs first spend them. An input finds its previous transaction by txid, so a
+/// transaction that spends many outputs of one funding transaction costs one copy of
+/// it, not one per input. Duplicates and unused transactions are rejected, which keeps
+/// the encoding canonical.
 pub fn checked_transaction_prevouts(
     transaction: &Transaction,
     previous_transactions: &[Transaction],
 ) -> Result<Vec<bitcoin::TxOut>, &'static str> {
-    if previous_transactions.len() != transaction.input.len() {
-        return Err("previous transaction count does not match input count");
+    if previous_transactions.len() > transaction.input.len() {
+        return Err("more previous transactions than inputs");
     }
-    transaction
-        .input
-        .iter()
-        .zip(previous_transactions)
-        .map(|(input, previous)| {
-            if previous.compute_txid() != input.previous_output.txid {
-                return Err("previous transaction txid mismatch");
+    let txids: Vec<bitcoin::Txid> =
+        previous_transactions.iter().map(Transaction::compute_txid).collect();
+    let mut next = 0;
+    let mut prev_outs = Vec::with_capacity(transaction.input.len());
+    for input in &transaction.input {
+        let wanted = input.previous_output.txid;
+        let index = match txids[..next].iter().position(|txid| *txid == wanted) {
+            Some(index) => index,
+            // The first input to spend a transaction must find it at the next position.
+            None if txids.get(next) == Some(&wanted) => {
+                next += 1;
+                next - 1
             }
-            previous
+            None => return Err("previous transaction missing or out of order"),
+        };
+        prev_outs.push(
+            previous_transactions[index]
                 .output
                 .get(input.previous_output.vout as usize)
                 .cloned()
-                .ok_or("previous transaction output is missing")
-        })
-        .collect()
+                .ok_or("previous transaction output is missing")?,
+        );
+    }
+    if next != previous_transactions.len() {
+        return Err("unused previous transaction");
+    }
+    Ok(prev_outs)
+}
+
+/// The distinct transactions `transaction` spends, in the order
+/// [`checked_transaction_prevouts`] expects.
+pub fn distinct_previous_txids(transaction: &Transaction) -> Vec<bitcoin::Txid> {
+    let mut txids = Vec::new();
+    for input in &transaction.input {
+        if !txids.contains(&input.previous_output.txid) {
+            txids.push(input.previous_output.txid);
+        }
+    }
+    txids
 }
 
 /// Verifies that a proof identity matches both its output and Publisher authorization.
@@ -770,6 +800,42 @@ mod tests {
         assert!(checked_transaction_prevouts(&spending, &[forged]).is_err());
         spending.input[0].previous_output.vout = 1;
         assert!(checked_transaction_prevouts(&spending, &[previous]).is_err());
+    }
+
+    #[test]
+    fn challenge_previous_transactions_are_supplied_once_each() {
+        use bitcoin::{Amount, OutPoint, ScriptBuf, TxIn, TxOut};
+        let funding = |sats: [u64; 2]| Transaction {
+            version: bitcoin::transaction::Version::TWO,
+            lock_time: bitcoin::absolute::LockTime::ZERO,
+            input: vec![],
+            output: sats
+                .map(|sat| TxOut { value: Amount::from_sat(sat), script_pubkey: ScriptBuf::new() })
+                .to_vec(),
+        };
+        let (a, b) = (funding([1, 2]), funding([3, 4]));
+        let spend =
+            |txid, vout| TxIn { previous_output: OutPoint { txid, vout }, ..Default::default() };
+        // Inputs spend a:1, b:0, a:0: `a` is listed once although two inputs spend it.
+        let spending = Transaction {
+            input: vec![
+                spend(a.compute_txid(), 1),
+                spend(b.compute_txid(), 0),
+                spend(a.compute_txid(), 0),
+            ],
+            ..funding([5, 6])
+        };
+        assert_eq!(distinct_previous_txids(&spending), vec![a.compute_txid(), b.compute_txid()]);
+        let outs = checked_transaction_prevouts(&spending, &[a.clone(), b.clone()]).unwrap();
+        assert_eq!(outs, vec![a.output[1].clone(), b.output[0].clone(), a.output[0].clone()]);
+
+        // One copy per input, a different order, a missing or an extra transaction all fail.
+        let per_input = [a.clone(), b.clone(), a.clone()];
+        assert!(checked_transaction_prevouts(&spending, &per_input).is_err());
+        assert!(checked_transaction_prevouts(&spending, &[b.clone(), a.clone()]).is_err());
+        assert!(checked_transaction_prevouts(&spending, std::slice::from_ref(&a)).is_err());
+        let extra = [a, b, funding([7, 8])];
+        assert!(checked_transaction_prevouts(&spending, &extra).is_err());
     }
 
     use bitcoin::Transaction;
