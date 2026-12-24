@@ -7,7 +7,7 @@
 //!
 //! Env:
 //! - BITVM_SECRET: node BTC private key
-//! - BITCOIN_NETWORK: regtest (required by M=1 prototype)
+//! - BITCOIN_NETWORK: bitcoin, testnet4, signet or regtest (required; mainnet also needs STARK_GC_ALLOW_MAINNET=1)
 //!
 //! Example:
 //! - cargo run -p bitvm-noded --bin send-rbf -- \
@@ -31,7 +31,7 @@ use dotenv::dotenv;
 use goat::transactions::base::Input;
 use tracing_subscriber::EnvFilter;
 
-use bitvm_noded::env::{DUST_AMOUNT, get_bitvm_key, get_network, validate_stark_network};
+use bitvm_noded::env::{DUST_AMOUNT, get_bitvm_key, get_network, stark_network};
 use bitvm_noded::utils::{broadcast_tx, node_p2wsh_address, node_sign};
 
 const DEFAULT_RBF_SEQUENCE: u32 = 0xFFFF_FFFD;
@@ -93,7 +93,7 @@ async fn main() -> Result<()> {
     let _ = tracing_subscriber::fmt().with_env_filter(EnvFilter::from_default_env()).try_init();
 
     let args = Args::parse();
-    validate_stark_network(Network::Regtest)?;
+    stark_network()?;
     let network = get_network();
     let btc_client = BTCClient::new(network, args.esplora_url.as_deref());
 

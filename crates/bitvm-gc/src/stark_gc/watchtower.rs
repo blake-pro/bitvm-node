@@ -1,7 +1,7 @@
-//! Single-envelope Regtest Watchtower publication using the guest's wire format.
+//! Single-envelope Watchtower publication using the guest's wire format.
 use anyhow::{Context, Result, ensure};
 use bitcoin::{
-    Address, Amount, Network, OutPoint, ScriptBuf, TapSighashType, Transaction, TxOut, absolute,
+    Address, Amount, OutPoint, ScriptBuf, TapSighashType, Transaction, TxOut, absolute,
     key::Keypair, transaction::Version,
 };
 use bitcoin_light_client_circuit::{PUBLIC_INPUTS_SIZE, watchtower_envelope::*};
@@ -117,8 +117,7 @@ impl EnvelopeCommit {
         payment: Payment<'_>,
     ) -> Result<Transaction> {
         ensure!(
-            connector.network == Network::Regtest
-                && self.key == key.x_only_public_key().0
+            self.key == key.x_only_public_key().0
                 && self.key == connector.watchtower_taproot_public_key,
             "wrong Watchtower"
         );
@@ -179,6 +178,7 @@ impl EnvelopeCommit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bitcoin::Network;
     use bitcoin::{
         TapLeafHash,
         hashes::Hash,

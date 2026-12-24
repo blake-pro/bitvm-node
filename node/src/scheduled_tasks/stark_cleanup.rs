@@ -118,10 +118,7 @@ async fn check_terminal(
     let status = btc.get_tx_status(&txid).await?;
     let Some(height) = status.block_height.filter(|_| status.confirmed) else { return Ok(()) };
     let locks = &graph.parameters.timelock_config;
-    let window = locks
-        .connector_d
-        .max(locks.connector_f)
-        .max(u32::from(bitvm_lib::stark_gc::publication::ASSERT_TIMEOUT_BLOCKS));
+    let window = locks.connector_d.max(locks.connector_f).max(locks.assert_timeout);
     let state = Retention {
         terminal: Some((terminal, height)),
         tip: btc.get_height().await?,

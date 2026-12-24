@@ -89,6 +89,7 @@ fn dynamic_challenge_payment_preserves_c_only_funding() {
         assert!(graph.take1.tx().input.iter().any(|i| i.previous_output == outpoint));
     }
     let c_leaf = bitvm_lib::connectors::stark::StarkConnector::funding(
+        graph.parameters.network(),
         &graph.parameters.n_of_n_taproot_public_key(),
         &graph.parameters.operator_taproot_public_key(),
     )

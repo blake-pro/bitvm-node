@@ -47,7 +47,7 @@ pub fn generate_bitvm_graph(params: BitvmGcGraphParameters) -> Result<BitvmGcGra
     validate_timelock_config(params.network(), &params.timelock_config)?;
 
     let watchtower_num = params.watchtower_pubkeys.len();
-    use crate::stark_gc::publication::{ASSERT_TIMEOUT_BLOCKS, Publication, Terms, kickoff_budget};
+    use crate::stark_gc::publication::{Publication, Terms, kickoff_budget};
     use bitcoin::hashes::Hash;
     use std::io::Read;
     let manifest = &params.gc_data[0].manifest;
@@ -126,7 +126,7 @@ pub fn generate_bitvm_graph(params: BitvmGcGraphParameters) -> Result<BitvmGcGra
             guest: &params.operator_commit_pubin_wots_pubkey,
             genesis: bitcoin::Txid::from_byte_array(params.genesis),
             gateway: params.gateway,
-            timeout: ASSERT_TIMEOUT_BLOCKS.try_into()?,
+            locks: params.timelock_config,
         },
     )?;
     let kickoff = publication.kickoff.clone();

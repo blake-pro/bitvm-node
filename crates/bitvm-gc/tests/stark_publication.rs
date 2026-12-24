@@ -157,7 +157,7 @@ fn exercise(core: Option<&Core>) {
         guest: &public,
         genesis: Txid::all_zeros(),
         gateway: [1; 20],
-        timeout: 12.try_into().unwrap(),
+        locks,
     };
     let mut keys = vec![];
     let mut nodes = vec![];
@@ -196,7 +196,7 @@ fn exercise(core: Option<&Core>) {
     let zero = Connector0::new(net, &committee);
     let a = ConnectorA::new(net, &o, &committee, &locks);
     let b = ConnectorB::new(net, &o);
-    let c = StarkConnector::funding(&committee, &o);
+    let c = StarkConnector::funding(net, &committee, &o);
     let guardian = GuardianConnector::new(net, &o);
     let f = ConnectorF::new(net, &o, &committee, &locks);
     let wt = WatchtowerChallengeConnector::new(net, &o, &towers[0].0, &locks);

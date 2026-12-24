@@ -689,7 +689,7 @@ async fn challenge_signals(
     height: i64,
 ) -> anyhow::Result<Vec<PegoutSignal>> {
     let mut signals = watchtower_flow(btc_client, local_db, row, timelocks, height).await?;
-    signals.extend(assert_flow(btc_client, local_db, row, height).await?);
+    signals.extend(assert_flow(btc_client, local_db, row, timelocks, height).await?);
     if take2_ready(btc_client, local_db, row, timelocks, height).await? {
         signals.push(PegoutSignal::Take2Ready);
     }
@@ -816,6 +816,7 @@ async fn assert_flow(
     btc: &BTCClient,
     db: &LocalDB,
     row: &Graph,
+    timelocks: &TimelockConfig,
     height: i64,
 ) -> anyhow::Result<Vec<PegoutSignal>> {
     let (Some(funding), Some(complete)) = (&row.assert_funding_txid, &row.assert_complete_txid)
@@ -831,11 +832,7 @@ async fn assert_flow(
         return Ok(vec![PegoutSignal::AssertSent { assert_txid: complete.0 }]);
     }
     let mut signals = vec![PegoutSignal::AssertReady];
-    if is_spendable_in_next_block(
-        monitor.height,
-        i64::from(bitvm_lib::stark_gc::publication::ASSERT_TIMEOUT_BLOCKS),
-        height,
-    ) {
+    if is_spendable_in_next_block(monitor.height, i64::from(timelocks.assert_timeout), height) {
         signals.push(PegoutSignal::AssertTimeoutReady);
     }
     Ok(signals)

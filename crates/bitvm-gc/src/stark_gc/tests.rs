@@ -12,14 +12,31 @@ fn graph(id: u128, c: &Circuit) -> Graph {
     Graph::new(NET, Network::Regtest, Uuid::from_u128(id), key(1), &[key(2)], c.id()).unwrap()
 }
 #[test]
-fn requires_regtest_and_one_verifier() {
-    for net in [Network::Bitcoin, Network::Testnet, Network::Testnet4, Network::Signet] {
-        assert!(require_regtest(NET, net).is_err());
+fn requires_a_matching_explicit_network_and_one_verifier() {
+    let named = [
+        ("testnet4", Network::Testnet4),
+        ("signet", Network::Signet),
+        ("regtest", Network::Regtest),
+    ];
+    for (name, net) in named {
+        require_network(Some(name), net).unwrap();
+        // The configured network must be the graph's own.
+        for other in [
+            Network::Bitcoin,
+            Network::Testnet,
+            Network::Testnet4,
+            Network::Signet,
+            Network::Regtest,
+        ] {
+            assert_eq!(require_network(Some(name), other).is_ok(), other == net);
+        }
     }
-    for configured in
-        [None, Some(""), Some("signet"), Some("bitcoin"), Some("testnet4"), Some("other")]
-    {
-        assert!(require_regtest(configured, Network::Regtest).is_err());
+    for configured in [None, Some(""), Some("testnet"), Some("mainnet"), Some("other")] {
+        assert!(require_network(configured, Network::Regtest).is_err());
+    }
+    // Mainnet needs the explicit override; node/src/env.rs tests the override itself.
+    if std::env::var(ENV_ALLOW_MAINNET).is_err() {
+        assert!(require_network(Some("bitcoin"), Network::Bitcoin).is_err());
     }
     for verifiers in [vec![], vec![key(1)], vec![key(2), key(3)]] {
         assert!(
@@ -95,7 +112,7 @@ fn public_only_evaluation_and_graph_binding() {
                 guest: &Wots96::generate_public_key(&Wots96::generate_secret_key()),
                 genesis: Txid::all_zeros(),
                 gateway: [6; 20],
-                timeout: 12.try_into().unwrap(),
+                locks: crate::timelocks::default_timelock_config(Network::Regtest),
             };
             let budget = publication::kickoff_budget(c.layout(), 1).unwrap();
             let parent = Input {

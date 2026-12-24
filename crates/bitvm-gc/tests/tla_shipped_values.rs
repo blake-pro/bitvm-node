@@ -32,6 +32,7 @@ fn render() -> String {
     out += &record("OperatorAck", |n| tl(n).operator_ack);
     out += &record("OperatorCommit", |n| tl(n).operator_commit);
     out += &record("ConnectorF", |n| tl(n).connector_f);
+    out += &record("AssertTimeout", |n| tl(n).assert_timeout);
     let action_window = |n| {
         let budget = protocol_timing_budget(n);
         budget

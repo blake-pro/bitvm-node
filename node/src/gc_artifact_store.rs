@@ -417,7 +417,7 @@ impl StarkRuntime {
                     .map_or(Ok(16u64 << 30), |v| v.parse())?,
                 io_jobs: 1,
                 cpu_threads: std::thread::available_parallelism()?.get(),
-                safe_blocks: crate::env::get_btc_block_confirms(bitcoin::Network::Regtest).max(1),
+                safe_blocks: crate::env::get_btc_block_confirms(crate::env::get_network()).max(1),
             },
         )?;
         let source_dir = std::env::var("STARK_GC_SOURCE_DIR")

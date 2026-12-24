@@ -457,7 +457,7 @@ async fn build_graph(deps: &JobDeps, graph_id: Uuid, _params: &[u8]) -> Result<S
                 let rt = StarkRuntime::get()?;
                 let setup = bitvm_lib::stark_gc::Graph::new(
                     Some(&crate::env::stark_network()?),
-                    bitcoin::Network::Regtest,
+                    crate::env::get_network(),
                     graph_id,
                     local_operator_pubkey,
                     &[verifier_pubkey],

@@ -13,6 +13,8 @@ pub struct TimelockConfig {
     pub operator_ack: u32,
     pub operator_commit: u32,
     pub connector_f: u32,
+    /// Blocks after Assert-Funding confirms before Assert-Timeout may spend its gate.
+    pub assert_timeout: u32,
 }
 
 impl TimelockConfig {
@@ -26,6 +28,7 @@ impl TimelockConfig {
         operator_ack: u32,
         operator_commit: u32,
         connector_f: u32,
+        assert_timeout: u32,
     ) -> Self {
         TimelockConfig {
             connector_z,
@@ -36,6 +39,7 @@ impl TimelockConfig {
             operator_ack,
             operator_commit,
             connector_f,
+            assert_timeout,
         }
     }
 }

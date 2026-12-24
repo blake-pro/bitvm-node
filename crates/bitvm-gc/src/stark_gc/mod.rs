@@ -1,4 +1,5 @@
-//! Regtest-only single-verifier STARK disputes. Legacy graph callers remain separate until node cutover.
+//! Single-verifier STARK disputes on the networks `dev` accepts. Legacy graph callers remain
+//! separate until node cutover.
 pub mod adapter;
 pub mod input_scheme;
 pub mod publication;
@@ -13,11 +14,26 @@ use uuid::Uuid;
 
 pub type Digest = [u8; 32];
 
-/// Require an explicit runtime network and an independently checked graph network.
-pub fn require_regtest(configured: Option<&str>, graph: Network) -> Result<()> {
+/// Set to `1` to let the M=1 prototype run on Bitcoin mainnet.
+pub const ENV_ALLOW_MAINNET: &str = "STARK_GC_ALLOW_MAINNET";
+
+/// Require an explicit runtime network and an independently checked graph network that agree.
+///
+/// With M=1 the verifier cannot tell whether the Operator garbled the right circuit, so mainnet
+/// is refused unless [`ENV_ALLOW_MAINNET`] is set.
+pub fn require_network(configured: Option<&str>, graph: Network) -> Result<()> {
+    let network = match configured {
+        Some("bitcoin") => Network::Bitcoin,
+        Some("testnet4") => Network::Testnet4,
+        Some("signet") => Network::Signet,
+        Some("regtest") => Network::Regtest,
+        Some(other) => anyhow::bail!("unknown BITCOIN_NETWORK {other:?}"),
+        None => anyhow::bail!("M=1 requires an explicit BITCOIN_NETWORK"),
+    };
+    ensure!(network == graph, "graph network {graph} differs from BITCOIN_NETWORK {network}");
     ensure!(
-        configured == Some("regtest") && graph == Network::Regtest,
-        "M=1 requires BITCOIN_NETWORK=regtest and a regtest graph"
+        network != Network::Bitcoin || std::env::var(ENV_ALLOW_MAINNET).as_deref() == Ok("1"),
+        "the M=1 prototype refuses mainnet unless {ENV_ALLOW_MAINNET}=1"
     );
     Ok(())
 }
@@ -41,7 +57,7 @@ impl Graph {
         verifiers: &[PublicKey],
         circuit: Digest,
     ) -> Result<Self> {
-        require_regtest(configured, network)?;
+        require_network(configured, network)?;
         let [verifier] = verifiers else { anyhow::bail!("expected exactly one verifier") };
         ensure!(
             !id.is_nil()

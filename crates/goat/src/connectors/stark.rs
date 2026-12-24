@@ -27,13 +27,14 @@ pub const PUBLIC_MISMATCH: u32 = 2;
 
 #[derive(Clone)]
 pub struct StarkConnector {
+    network: Network,
     leaves: Vec<(ScriptBuf, Sequence)>,
     info: TaprootSpendInfo,
 }
 
 impl StarkConnector {
     // The last leaf is shallower only in the three-leaf D tree.
-    fn build(leaves: Vec<(ScriptBuf, Sequence)>) -> Self {
+    fn build(network: Network, leaves: Vec<(ScriptBuf, Sequence)>) -> Self {
         let mut tree = TaprootBuilder::new();
         for (i, (script, _)) in leaves.iter().enumerate() {
             let depth = match leaves.len() {
@@ -47,26 +48,37 @@ impl StarkConnector {
         }
         let info =
             tree.finalize(SECP256K1, *UNSPENDABLE_TAPROOT_PUBLIC_KEY).expect("complete STARK tree");
-        Self { leaves, info }
+        Self { network, leaves, info }
     }
 
     /// C keeps the committee Take1 leaf and lets the operator fund after Challenge.
-    pub fn funding(committee: &XOnlyPublicKey, operator: &XOnlyPublicKey) -> Self {
-        Self::build(vec![(checksig(committee), Sequence::MAX), (checksig(operator), Sequence::MAX)])
+    pub fn funding(
+        network: Network,
+        committee: &XOnlyPublicKey,
+        operator: &XOnlyPublicKey,
+    ) -> Self {
+        Self::build(
+            network,
+            vec![(checksig(committee), Sequence::MAX), (checksig(operator), Sequence::MAX)],
+        )
     }
 
     /// Require a fixed aggregate signature on each Done and WCI join input.
-    pub fn done(committee: &XOnlyPublicKey) -> Self {
-        Self::build(vec![(checksig(committee), Sequence::MAX)])
+    pub fn done(network: Network, committee: &XOnlyPublicKey) -> Self {
+        Self::build(network, vec![(checksig(committee), Sequence::MAX)])
     }
 
     /// Complete and the height-delayed timeout compete for a single Funding output.
-    pub fn gate(committee: &XOnlyPublicKey, blocks: std::num::NonZeroU16) -> Self {
+    pub fn gate(
+        network: Network,
+        committee: &XOnlyPublicKey,
+        blocks: std::num::NonZeroU16,
+    ) -> Self {
         let n = u32::from(blocks.get());
-        Self::build(vec![
-            (checksig(committee), Sequence::MAX),
-            (delayed(committee, n), Sequence(n)),
-        ])
+        Self::build(
+            network,
+            vec![(checksig(committee), Sequence::MAX), (delayed(committee, n), Sequence(n))],
+        )
     }
 
     /// Bind one publication input to its Reveal before checking the shard's WOTS stack.
@@ -75,6 +87,7 @@ impl StarkConnector {
     /// could copy it from a broadcast Reveal and spend the shard elsewhere. The Operator's key is
     /// enough: only the fixed Reveal creates the Done output that Complete needs.
     pub fn reveal(
+        network: Network,
         operator: &XOnlyPublicKey,
         keys: &[WotsTranslationChunkPubkey],
         first: bool,
@@ -122,11 +135,13 @@ impl StarkConnector {
             }
             b = b.push_int(56).push_opcode(OP_EQUALVERIFY);
         }
-        Self::build(vec![(b.push_int(1).into_script(), Sequence::MAX)])
+        Self::build(network, vec![(b.push_int(1).into_script(), Sequence::MAX)])
     }
 
     /// D permits delayed Take2 or either dispute witness under the same time-type CSV.
+    #[allow(clippy::too_many_arguments)]
     pub fn dispute(
+        network: Network,
         operator: &XOnlyPublicKey,
         blocks: std::num::NonZeroU16,
         reject: LabelHash,
@@ -145,11 +160,14 @@ impl StarkConnector {
         mismatch.extend(
             stark_public_input_mismatch(guest, public, constant, acks).compile().into_bytes(),
         );
-        Self::build(vec![
-            (delayed(operator, n), Sequence(n)),
-            (lock.into_script(), Sequence(DISPROVE_SEQUENCE)),
-            (ScriptBuf::from_bytes(mismatch), Sequence(DISPROVE_SEQUENCE)),
-        ])
+        Self::build(
+            network,
+            vec![
+                (delayed(operator, n), Sequence(n)),
+                (lock.into_script(), Sequence(DISPROVE_SEQUENCE)),
+                (ScriptBuf::from_bytes(mismatch), Sequence(DISPROVE_SEQUENCE)),
+            ],
+        )
     }
 }
 
@@ -164,6 +182,6 @@ impl TaprootConnector for StarkConnector {
         self.info.clone()
     }
     fn generate_taproot_address(&self) -> Address {
-        Address::p2tr_tweaked(self.info.output_key(), Network::Regtest)
+        Address::p2tr_tweaked(self.info.output_key(), self.network)
     }
 }

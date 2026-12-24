@@ -11,32 +11,43 @@ impl WotsScope {
             WotsPurpose::Assert => "assert",
         }
     }
+    /// The journal's name for the network; the legacy testnet3 has none.
+    fn network_name(self) -> Result<&'static str> {
+        Ok(match self.network {
+            bitcoin::Network::Bitcoin => "bitcoin",
+            bitcoin::Network::Testnet4 => "testnet4",
+            bitcoin::Network::Signet => "signet",
+            bitcoin::Network::Regtest => "regtest",
+            other => anyhow::bail!("no M=1 signing domain on {other}"),
+        })
+    }
     fn validate(self) -> Result<()> {
-        ensure!(
-            self.network == bitcoin::Network::Regtest && !self.graph.is_nil(),
-            "invalid M=1 signing domain"
-        );
+        self.network_name()?;
+        ensure!(!self.graph.is_nil(), "invalid M=1 signing domain");
         Ok(())
     }
     /// Bind the key, scope, shard count and message in one irreversible record.
-    fn digest(self, binding: &[u8; 32], bytes: &[u8], shards: u32) -> [u8; 32] {
+    fn digest(self, binding: &[u8; 32], bytes: &[u8], shards: u32) -> Result<[u8; 32]> {
         let mut h = sha256::Hash::engine();
-        h.input(b"stark-wots/regtest/v1");
+        h.input(b"stark-wots/");
+        h.input(self.network_name()?.as_bytes());
+        h.input(b"/v1");
         h.input(self.graph.as_bytes());
         h.input(self.purpose_name().as_bytes());
         h.input(&self.key_id);
         h.input(binding);
         h.input(&shards.to_le_bytes());
         h.input(bytes);
-        sha256::Hash::from_engine(h).to_byte_array()
+        Ok(sha256::Hash::from_engine(h).to_byte_array())
     }
     async fn read(self, conn: &mut SqliteConnection) -> Result<FrozenWots> {
         self.validate()?;
         let row = sqlx::query(
             "SELECT u.digest, u.binding, s.frozen, s.shard_count, s.ready
              FROM stark_wots_use u JOIN stark_wots_state s USING(key_id)
-             WHERE u.network='regtest' AND u.graph_id=? AND u.purpose=? AND u.key_id=?",
+             WHERE u.network=? AND u.graph_id=? AND u.purpose=? AND u.key_id=?",
         )
+        .bind(self.network_name()?)
         .bind(self.graph)
         .bind(self.purpose_name())
         .bind(self.key_id.as_slice())
@@ -47,7 +58,7 @@ impl WotsScope {
         let bytes: Vec<u8> = row.try_get("frozen")?;
         let shards: u32 = row.try_get("shard_count")?;
         ensure!(
-            row.try_get::<Vec<u8>, _>("digest")? == self.digest(binding, &bytes, shards),
+            row.try_get::<Vec<u8>, _>("digest")? == self.digest(binding, &bytes, shards)?,
             "damaged signing record"
         );
         Ok(FrozenWots { bytes, shards, ready: row.try_get("ready")? })
@@ -78,12 +89,13 @@ impl LocalDB {
         let mut tx = self.conn.begin().await?;
         let new = sqlx::query(
             "INSERT INTO stark_wots_use(network, graph_id, purpose, key_id, digest, binding)
-             VALUES('regtest', ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+             VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
         )
+        .bind(scope.network_name()?)
         .bind(scope.graph)
         .bind(scope.purpose_name())
         .bind(scope.key_id.as_slice())
-        .bind(scope.digest(&binding, bytes, shards).as_slice())
+        .bind(scope.digest(&binding, bytes, shards)?.as_slice())
         .bind(binding.as_slice())
         .execute(&mut *tx)
         .await?
@@ -248,11 +260,20 @@ mod tests {
         );
         assert_ne!(a.is_ok(), b.is_ok());
         let first = a.or(b).unwrap().bytes;
+        // A key frozen on one network is spent on every network.
         assert!(
             db.freeze_wots(WotsScope { network: Network::Bitcoin, ..k }, &first, 3, [5; 32])
                 .await
                 .is_err()
         );
+        // Another key on another supported network is its own domain; testnet3 has none.
+        let elsewhere = WotsScope { network: Network::Testnet4, key_id: [8; 32], ..k };
+        assert_eq!(db.freeze_wots(elsewhere, &first, 3, [5; 32]).await.unwrap().bytes, first);
+        assert_ne!(k.digest(&[5; 32], &first, 3).unwrap(), {
+            WotsScope { network: Network::Testnet4, ..k }.digest(&[5; 32], &first, 3).unwrap()
+        });
+        let legacy = WotsScope { network: Network::Testnet, key_id: [7; 32], ..k };
+        assert!(db.freeze_wots(legacy, &first, 3, [5; 32]).await.is_err());
         assert!(
             db.freeze_wots(WotsScope { graph: Uuid::from_u128(2), ..k }, &first, 3, [5; 32])
                 .await

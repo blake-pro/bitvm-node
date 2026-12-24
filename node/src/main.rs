@@ -146,7 +146,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .with_span_list(true)
         .with_env_filter(EnvFilter::from_default_env())
         .try_init();
-    env::validate_stark_network(bitcoin::Network::Regtest)?;
+    env::stark_network()?;
     let min_required_verifier = env::get_min_required_verifier()?;
     if min_required_verifier != 1 {
         return Err(anyhow::anyhow!("M=1 requires MIN_REQUIRED_VERIFIER=1").into());

@@ -842,7 +842,7 @@ mod definition_tests {
         wrong.parameters.instance_parameters.network = bitcoin::Network::Testnet4;
         let rejected =
             check_graph_definition(instance_id, graph_id, &definition_hash, &wrong).err().unwrap();
-        assert!(format!("{rejected:#}").contains("M=1"));
+        assert!(format!("{rejected:#}").contains("differs from BITCOIN_NETWORK"), "{rejected:#}");
         let built = stored.unwrap().build().err().unwrap();
         let loaded = load_validated_graph_definition(&mut storage, instance_id, graph_id)
             .await

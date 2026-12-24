@@ -234,16 +234,17 @@ pub fn parse_bitcoin_network(network: &str) -> Result<Network> {
 }
 
 /// Read without the legacy testnet default before any M=1 filesystem or signing operation.
+/// Mainnet is refused unless `STARK_GC_ALLOW_MAINNET=1`.
 pub fn stark_network() -> Result<String> {
     let configured =
         std::env::var(ENV_BITCOIN_NETWORK).context("missing BITCOIN_NETWORK for M=1")?;
-    bitvm_lib::stark_gc::require_regtest(Some(&configured), Network::Regtest)?;
+    bitvm_lib::stark_gc::require_network(Some(&configured), parse_bitcoin_network(&configured)?)?;
     Ok(configured)
 }
 
 /// Check the explicit runtime setting even in builds with real M=1 garbling.
 pub fn validate_stark_network(network: Network) -> Result<()> {
-    bitvm_lib::stark_gc::require_regtest(
+    bitvm_lib::stark_gc::require_network(
         std::env::var(ENV_BITCOIN_NETWORK).ok().as_deref(),
         network,
     )
@@ -261,6 +262,23 @@ pub fn validate_stark_graph(params: &bitvm_lib::types::BitvmGcGraphParameters) -
         "M=1 requires distinct operator and verifier keys"
     );
     Ok(())
+}
+
+pub const ENV_BTC_FEE_RATE: &str = "BTC_FEE_RATE";
+
+/// An operator-set fee rate in sat/vB. It replaces the network's estimate, and on networks
+/// without fee estimates (regtest, testnet4) it is what turns anchor children on.
+pub fn get_btc_fee_rate() -> Result<Option<f64>> {
+    std::env::var(ENV_BTC_FEE_RATE).ok().map(|raw| parse_fee_rate(&raw)).transpose()
+}
+
+fn parse_fee_rate(raw: &str) -> Result<f64> {
+    let rate: f64 = raw.trim().parse().with_context(|| format!("invalid {ENV_BTC_FEE_RATE}"))?;
+    anyhow::ensure!(
+        (1.0..=10_000.0).contains(&rate),
+        "{ENV_BTC_FEE_RATE} must be between 1 and 10000 sat/vB, got {raw}"
+    );
+    Ok(rate)
 }
 
 /// The configured Bitcoin network. An unknown name is a configuration error, not testnet4.
@@ -1035,29 +1053,62 @@ mod tests {
     }
 
     #[test]
-    fn explicit_regtest_only() {
+    fn explicit_network_matches_the_graph_and_mainnet_needs_the_override() {
+        const OVERRIDE: &str = bitvm_lib::stark_gc::ENV_ALLOW_MAINNET;
         if let Ok(expected) = std::env::var("STARK_NETWORK_TEST_CHILD") {
-            let valid = expected == "regtest";
-            assert_eq!(stark_network().is_ok(), valid);
-            assert_eq!(validate_stark_network(Network::Regtest).is_ok(), valid);
-            for net in [Network::Bitcoin, Network::Testnet, Network::Testnet4, Network::Signet] {
-                assert!(validate_stark_network(net).is_err());
+            // The configured name must be known, and mainnet also needs the override.
+            let configured = match expected.as_str() {
+                "bitcoin" | "bitcoin-allowed" => Some(Network::Bitcoin),
+                "testnet4" => Some(Network::Testnet4),
+                "signet" => Some(Network::Signet),
+                "regtest" => Some(Network::Regtest),
+                _ => None,
+            };
+            let accepted = configured.filter(|_| expected != "bitcoin");
+            assert_eq!(stark_network().is_ok(), accepted.is_some());
+            // A graph is accepted only on the configured network.
+            for net in [
+                Network::Bitcoin,
+                Network::Testnet,
+                Network::Testnet4,
+                Network::Signet,
+                Network::Regtest,
+            ] {
+                assert_eq!(validate_stark_network(net).is_ok(), accepted == Some(net), "{net}");
             }
             return;
         }
-        for name in ["regtest", "bitcoin", "testnet", "testnet4", "signet", "other", "missing"] {
+        for name in [
+            "regtest",
+            "bitcoin",
+            "bitcoin-allowed",
+            "testnet",
+            "testnet4",
+            "signet",
+            "other",
+            "missing",
+        ] {
             let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-            child
-                .env("STARK_NETWORK_TEST_CHILD", name)
-                .args(["--exact", "env::tests::explicit_regtest_only"]);
-            if name == "missing" {
-                child.env_remove(ENV_BITCOIN_NETWORK);
-            } else {
-                child.env(ENV_BITCOIN_NETWORK, name);
-            }
+            child.env("STARK_NETWORK_TEST_CHILD", name).env_remove(OVERRIDE).args([
+                "--exact",
+                "env::tests::explicit_network_matches_the_graph_and_mainnet_needs_the_override",
+            ]);
+            match name {
+                "missing" => child.env_remove(ENV_BITCOIN_NETWORK),
+                "bitcoin-allowed" => child.env(ENV_BITCOIN_NETWORK, "bitcoin").env(OVERRIDE, "1"),
+                _ => child.env(ENV_BITCOIN_NETWORK, name),
+            };
             let output = child.output().unwrap();
             assert!(output.status.success(), "{name}: {}", String::from_utf8_lossy(&output.stdout));
             assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        }
+    }
+
+    #[test]
+    fn the_fee_rate_override_is_a_plausible_rate() {
+        assert_eq!(parse_fee_rate(" 2.5 ").unwrap(), 2.5);
+        for bad in ["", "fast", "0", "0.5", "-3", "10001", "NaN", "inf"] {
+            assert!(parse_fee_rate(bad).is_err(), "{bad}");
         }
     }
 

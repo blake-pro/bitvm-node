@@ -16,6 +16,7 @@ pub const NODE_BITCOIN_TIMELOCK_CONFIG: TimelockConfig = TimelockConfig {
     operator_ack: 288,
     operator_commit: 432,
     connector_f: 600,
+    assert_timeout: 36,
 };
 pub const NODE_TESTNET_TIMELOCK_CONFIG: TimelockConfig = TimelockConfig {
     connector_z: 100,
@@ -26,6 +27,7 @@ pub const NODE_TESTNET_TIMELOCK_CONFIG: TimelockConfig = TimelockConfig {
     operator_ack: 28,
     operator_commit: 42,
     connector_f: 66,
+    assert_timeout: 24,
 };
 pub const NODE_SIGNET_TIMELOCK_CONFIG: TimelockConfig = TimelockConfig {
     connector_z: 6,
@@ -36,6 +38,7 @@ pub const NODE_SIGNET_TIMELOCK_CONFIG: TimelockConfig = TimelockConfig {
     operator_ack: 12,
     operator_commit: 18,
     connector_f: 28,
+    assert_timeout: 24,
 };
 /// Regtest keeps `connector_z` (T0) wide on purpose: the peg-in pre-signing
 /// ceremony and the abandon buffer are measured in blocks, and a one-block T0
@@ -52,6 +55,7 @@ pub const NODE_REGTEST_TIMELOCK_CONFIG: TimelockConfig = TimelockConfig {
     operator_ack: 2,
     operator_commit: 3,
     connector_f: 6,
+    assert_timeout: 12,
 };
 
 pub fn default_timelock_config(network: Network) -> TimelockConfig {
@@ -199,6 +203,7 @@ pub fn validate_stark_timelocks(network: Network, config: &TimelockConfig) -> Re
         ("operator_ack", config.operator_ack),
         ("operator_commit", config.operator_commit),
         ("watchtower_challenge", config.watchtower_challenge),
+        ("assert_timeout", config.assert_timeout),
     ] {
         ensure_bip68_height_based_sequence(name, blocks)?;
         ensure_at_least(name, blocks, 1)?;
@@ -233,6 +238,35 @@ pub fn validate_stark_timelocks(network: Network, config: &TimelockConfig) -> Re
     )
 }
 
+/// Full-size Reveals that fit in one block: 4,000,000 WU of 400,000 WU transactions.
+const REVEALS_PER_BLOCK: usize = 10;
+
+/// Blocks an honest Operator needs between Funding's block and the first block Assert-Timeout
+/// may enter: the Reveals at ten per block, one block for Complete, the timeout's own block,
+/// and the network's inclusion and reorg allowance.
+pub fn assert_publication_blocks(network: Network, reveals: usize) -> u32 {
+    let budget = protocol_timing_budget(network);
+    u32::try_from(reveals.div_ceil(REVEALS_PER_BLOCK))
+        .unwrap_or(u32::MAX)
+        .saturating_add(2)
+        .saturating_add(budget.inclusion_blocks)
+        .saturating_add(budget.safety_blocks)
+}
+
+/// Reject a graph whose Reveals cannot all confirm before Assert-Timeout matures.
+pub fn validate_assert_timeout(
+    network: Network,
+    config: &TimelockConfig,
+    reveals: usize,
+) -> Result<()> {
+    ensure_bip68_height_based_sequence("assert_timeout", config.assert_timeout)?;
+    ensure_at_least(
+        "assert_timeout",
+        config.assert_timeout,
+        assert_publication_blocks(network, reveals),
+    )
+}
+
 pub fn validate_timelock_config(network: Network, config: &TimelockConfig) -> Result<()> {
     let budget = protocol_timing_budget(network);
     for (name, value) in [
@@ -244,6 +278,7 @@ pub fn validate_timelock_config(network: Network, config: &TimelockConfig) -> Re
         ("operator_ack", config.operator_ack),
         ("operator_commit", config.operator_commit),
         ("connector_f", config.connector_f),
+        ("assert_timeout", config.assert_timeout),
     ] {
         ensure_bip68_height_based_sequence(name, value)?;
         if value < budget.reaction_blocks {
@@ -403,6 +438,30 @@ mod tests {
         ] {
             assert_eq!(default_timelock_config(network), config);
             validate_timelock_config(network, &config).unwrap();
+        }
+    }
+
+    #[test]
+    fn stark_defaults_validate_and_leave_room_for_the_paper_layout() {
+        // The paper layout publishes 41 Reveals: five blocks, then Complete.
+        assert_eq!(assert_publication_blocks(Network::Regtest, 41), 7);
+        for network in [Network::Bitcoin, Network::Testnet4, Network::Signet, Network::Regtest] {
+            let config = default_timelock_config(network);
+            validate_stark_timelocks(network, &config).unwrap();
+            validate_assert_timeout(network, &config, 41).unwrap();
+            let floor = assert_publication_blocks(network, 41);
+            let mut tight = TimelockConfig { assert_timeout: floor, ..config };
+            validate_assert_timeout(network, &tight, 41).unwrap();
+            tight.assert_timeout -= 1;
+            assert!(validate_assert_timeout(network, &tight, 41).is_err(), "{network:?}");
+            // A layout with more Reveals than the delay has room for is refused.
+            let reveals = 10 * config.assert_timeout as usize;
+            assert!(validate_assert_timeout(network, &config, reveals).is_err(), "{network:?}");
+            // The delay is a BIP68 height, and never zero.
+            for blocks in [0, 1 << 16] {
+                let bad = TimelockConfig { assert_timeout: blocks, ..config };
+                assert!(validate_stark_timelocks(network, &bad).is_err(), "{network:?} {blocks}");
+            }
         }
     }
 

@@ -14,7 +14,7 @@ use bitvm_lib::actors::Actor;
 use bitvm_noded::clock::current_time_secs;
 use bitvm_noded::env::{
     ENV_BITCOIN_NETWORK, ENV_BITVM_SECRET, ENV_GOAT_ADDRESS, ENV_GOAT_GATEWAY_CONTRACT_ADDRESS,
-    ENV_GOAT_NETWORK, ENV_GOAT_SWAP_CONTRACT_ADDRESS, validate_stark_network,
+    ENV_GOAT_NETWORK, ENV_GOAT_SWAP_CONTRACT_ADDRESS, stark_network,
 };
 use bitvm_noded::metrics_service::MetricsState;
 use bitvm_noded::rpc_service::{self, AppState};
@@ -373,7 +373,7 @@ async fn seed_mock_data(
 async fn main() -> Result<()> {
     dotenv::dotenv().ok();
     configure_mock_env();
-    validate_stark_network(Network::Regtest)?;
+    stark_network()?;
     let _ = tracing_subscriber::fmt().with_env_filter(EnvFilter::from_default_env()).try_init();
 
     let opts = Opts::parse();

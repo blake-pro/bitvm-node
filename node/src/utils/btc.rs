@@ -46,6 +46,9 @@ pub async fn is_take2_timelock_expired(
 }
 
 pub async fn get_fee_rate(client: &BTCClient) -> Result<f64> {
+    if let Some(rate) = get_btc_fee_rate()? {
+        return Ok(rate);
+    }
     match client.network() {
         //TODO mempool api /fee-estimates failed, fix it latter
         Network::Testnet | Network::Testnet4 | Network::Regtest => Ok(5.0),
@@ -236,6 +239,13 @@ pub async fn build_sign_and_broadcast_tx(
     }
 }
 
+/// Regtest and the testnets have no fee estimates, so a child is built there only for an
+/// operator-set `BTC_FEE_RATE`. Elsewhere the network's estimate decides.
+fn anchor_children_enabled(network: Network) -> Result<bool> {
+    Ok(!matches!(network, Network::Regtest | Network::Testnet | Network::Testnet4)
+        || get_btc_fee_rate()?.is_some())
+}
+
 pub async fn build_cpfp_txns(
     btc_client: &BTCClient,
     parent_tx: &Transaction,
@@ -243,8 +253,7 @@ pub async fn build_cpfp_txns(
     parent_tx_total_input_amount: Amount,
 ) -> Result<Option<Transaction>> {
     let network = get_network();
-    if network == Network::Regtest || network == Network::Testnet || network == Network::Testnet4 {
-        // skip cpfp in test network for testing convenience
+    if !anchor_children_enabled(network)? {
         return Ok(None);
     }
     let node_master_keypair = get_bitvm_key()?;
@@ -354,6 +363,139 @@ pub async fn broadcast_tx_with_cpfp(
         Some(tx) => broadcast_package(btc_client, &[parent_tx, tx], true).await?,
         None => broadcast_tx(btc_client, &parent_tx).await?,
     };
+    Ok(())
+}
+
+/// Children on P2A anchors for a run of transactions whose own fees are fixed.
+///
+/// One bumper serves one job run. Every child takes a confirmed wallet coin that no other
+/// child of the run uses: a child spending another child's change would put two parents in
+/// one package, and two full-size Reveals exceed the 101 kvB package limit.
+pub struct AnchorBumper {
+    rate: f64,
+    coins: Vec<Utxo>,
+    key: Keypair,
+    address: Address,
+}
+
+impl AnchorBumper {
+    /// `None` where no child is ever built: a network without fee estimates and no
+    /// operator-set rate.
+    pub async fn new(btc: &BTCClient) -> Result<Option<Self>> {
+        let network = get_network();
+        if !anchor_children_enabled(network)? {
+            return Ok(None);
+        }
+        let key = get_bitvm_key()?;
+        let address = node_p2wsh_address(network, &key.public_key().into());
+        let mut coins = btc.get_address_utxo(address.clone()).await?;
+        coins.retain(|coin| coin.status.confirmed);
+        coins.sort_by_key(|coin| coin.value);
+        Ok(Some(Self { rate: get_fee_rate(btc).await?, coins, key, address }))
+    }
+
+    /// The child that lifts `parent` to the current rate, or `None` when the fee `parent`
+    /// already pays out of `input` meets it.
+    pub fn child(&mut self, parent: &Transaction, input: Amount) -> Result<Option<Transaction>> {
+        let fee_at = |vbytes: u64| Amount::from_sat((vbytes as f64 * self.rate).ceil() as u64);
+        let paid = input
+            .checked_sub(parent.output.iter().map(|o| o.value).sum())
+            .ok_or_else(|| anyhow!("parent spends more than its inputs"))?;
+        let wanted = fee_at(parent.weight().to_vbytes_ceil());
+        if paid >= wanted {
+            return Ok(None);
+        }
+        let anchor = parent
+            .output
+            .iter()
+            .position(|output| output == &p2a_output())
+            .ok_or_else(|| anyhow!("cannot bump a transaction without a P2A anchor"))?;
+        let own = fee_at(
+            ANCHOR_CHILD_BASE_VBYTES + CHECKSIG_P2WSH_INPUT_VBYTES_ESTIMATE + P2WSH_OUTPUT_VBYTES,
+        );
+        let need =
+            (wanted - paid + own).checked_sub(parent.output[anchor].value).unwrap_or(Amount::ZERO);
+        // The smallest coin that pays for it, so large coins stay available for large parents.
+        let at = self.coins.iter().position(|coin| coin.value >= need).ok_or_else(|| {
+            SpecialError::InsufficientBalance(format!(
+                "no confirmed coin of {need} left for an anchor child"
+            ))
+        })?;
+        let coin = self.coins.remove(at);
+        let change = coin.value - need;
+        let txin = |previous_output| TxIn {
+            previous_output,
+            script_sig: ScriptBuf::new(),
+            sequence: Sequence::MAX,
+            witness: Witness::default(),
+        };
+        let mut child = Transaction {
+            version: bitcoin::transaction::Version(2),
+            lock_time: bitcoin::absolute::LockTime::ZERO,
+            input: vec![
+                txin(OutPoint { txid: coin.txid, vout: coin.vout }),
+                txin(OutPoint { txid: parent.compute_txid(), vout: anchor as u32 }),
+            ],
+            output: vec![if change > Amount::from_sat(DUST_AMOUNT) {
+                TxOut { script_pubkey: self.address.script_pubkey(), value: change }
+            } else {
+                // Too small to keep: leave it to the fee, behind an output relay still accepts.
+                TxOut { script_pubkey: generate_opreturn_script(vec![]), value: Amount::ZERO }
+            }],
+        };
+        node_sign(&mut child, 0, coin.value, EcdsaSighashType::All, &self.key)?;
+        Ok(Some(child))
+    }
+}
+
+/// Broadcast `parent`, with a child on its anchor when the fee rate asks for more than it
+/// pays. A child that cannot be built or relayed costs only the bump: a transaction with a
+/// deadline is better off in the mempool at its own rate than unsent.
+pub async fn broadcast_bumped(
+    btc: &BTCClient,
+    bumper: &mut Option<AnchorBumper>,
+    parent: &Transaction,
+    input: Amount,
+) -> Result<()> {
+    let child = match bumper.as_mut().map(|b| b.child(parent, input)) {
+        Some(Ok(child)) => child,
+        Some(Err(error)) => {
+            tracing::warn!(txid = %parent.compute_txid(), %error, "no anchor child; broadcasting at the template fee");
+            None
+        }
+        None => None,
+    };
+    let Some(child) = child else { return broadcast_tx(btc, parent).await };
+    if broadcast_package(btc, &[parent.clone(), child.clone()], false).await.is_ok() {
+        return Ok(());
+    }
+    broadcast_tx(btc, parent).await?;
+    if let Err(error) = broadcast_tx(btc, &child).await {
+        tracing::warn!(txid = %parent.compute_txid(), %error, "anchor child not relayed");
+    }
+    Ok(())
+}
+
+/// Give a transaction that is already in the mempool a child, unless its anchor is spent.
+/// An existing child is left alone; replacing it is not attempted.
+pub async fn bump_pending(
+    btc: &BTCClient,
+    bumper: &mut Option<AnchorBumper>,
+    txid: &Txid,
+    input: Amount,
+) -> Result<()> {
+    let Some(bumper) = bumper.as_mut() else { return Ok(()) };
+    let Some(parent) = btc.get_tx(txid).await? else { return Ok(()) };
+    let Some(anchor) = parent.output.iter().position(|output| output == &p2a_output()) else {
+        return Ok(());
+    };
+    if outpoint_spent_txid(btc, txid, anchor as u64).await?.is_some() {
+        return Ok(());
+    }
+    if let Some(child) = bumper.child(&parent, input)? {
+        broadcast_tx(btc, &child).await?;
+        tracing::info!(%txid, child = %child.compute_txid(), "anchor child added to a pending transaction");
+    }
     Ok(())
 }
 
@@ -659,5 +801,89 @@ mod input_availability_tests {
             crate::error::classify_failure(&error),
             crate::error::FailureClass::Permanent(_)
         ));
+    }
+}
+
+#[cfg(test)]
+mod anchor_child_tests {
+    use super::*;
+    use bitcoin::secp256k1::{SECP256K1, SecretKey};
+    use esplora_client::TxStatus;
+
+    fn bumper(rate: f64, coins: &[u64]) -> AnchorBumper {
+        let key = Keypair::from_secret_key(SECP256K1, &SecretKey::from_slice(&[7; 32]).unwrap());
+        let mut coins: Vec<_> = coins
+            .iter()
+            .enumerate()
+            .map(|(i, sats)| Utxo {
+                txid: Txid::from_byte_array([i as u8 + 1; 32]),
+                vout: 0,
+                value: Amount::from_sat(*sats),
+                status: TxStatus {
+                    confirmed: true,
+                    block_height: Some(1),
+                    block_hash: None,
+                    block_time: None,
+                },
+            })
+            .collect();
+        coins.sort_by_key(|coin| coin.value);
+        AnchorBumper {
+            rate,
+            coins,
+            address: node_p2wsh_address(Network::Regtest, &key.public_key().into()),
+            key,
+        }
+    }
+
+    /// A parent of about `vbytes` that pays `fee` out of `input`, with an anchor at index 1.
+    fn parent(vbytes: usize, input: u64, fee: u64) -> Transaction {
+        let anchor = p2a_output();
+        Transaction {
+            version: bitcoin::transaction::Version(2),
+            lock_time: bitcoin::absolute::LockTime::ZERO,
+            input: vec![TxIn::default()],
+            output: vec![
+                TxOut {
+                    value: Amount::from_sat(input - fee) - anchor.value,
+                    script_pubkey: ScriptBuf::from_bytes(vec![0x6a; vbytes]),
+                },
+                anchor,
+            ],
+        }
+    }
+
+    #[test]
+    fn a_parent_that_meets_the_rate_gets_no_child() {
+        let tx = parent(1_000, 100_000, 5_000);
+        let mut b = bumper(2.0, &[50_000]);
+        assert!(b.child(&tx, Amount::from_sat(100_000)).unwrap().is_none());
+        assert_eq!(b.coins.len(), 1, "no coin is set aside");
+    }
+
+    #[test]
+    fn the_child_lifts_the_package_to_the_rate_with_one_coin_of_its_own() {
+        let tx = parent(98_000, 200_000, 98_100);
+        let vbytes = tx.weight().to_vbytes_ceil();
+        let mut b = bumper(3.0, &[10_000_000, 400_000, 1_000]);
+        let input = Amount::from_sat(200_000);
+        let first = b.child(&tx, input).unwrap().unwrap();
+        // The coin and the parent's anchor, nothing else.
+        assert_eq!(first.input.len(), 2);
+        assert_eq!(first.input[1].previous_output, OutPoint { txid: tx.compute_txid(), vout: 1 });
+        // The smallest sufficient coin is taken; the large one stays for the next parent.
+        assert_eq!(
+            b.coins.iter().map(|c| c.value.to_sat()).collect::<Vec<_>>(),
+            [1_000, 10_000_000]
+        );
+        let child_fee = 400_000 + p2a_output().value.to_sat() - first.output[0].value.to_sat();
+        let package_vbytes = vbytes + first.weight().to_vbytes_ceil();
+        assert!(98_100 + child_fee >= 3 * package_vbytes, "{child_fee} for {package_vbytes} vB");
+        // A second parent gets a different coin.
+        let second = b.child(&tx, input).unwrap().unwrap();
+        assert_ne!(first.input[0].previous_output, second.input[0].previous_output);
+        // With only the dust coin left, there is no child and the coin is kept.
+        assert!(b.child(&tx, input).is_err());
+        assert_eq!(b.coins.len(), 1);
     }
 }

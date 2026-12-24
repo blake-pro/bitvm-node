@@ -1,6 +1,6 @@
 -- A use survives artifact reclamation. Freeze the entire signing transcript in one transaction.
 CREATE TABLE stark_wots_use (
-    network TEXT NOT NULL CHECK(network='regtest'),
+    network TEXT NOT NULL CHECK(network IN ('bitcoin','testnet4','signet','regtest')),
     graph_id BLOB NOT NULL CHECK(length(graph_id)=16),
     purpose TEXT NOT NULL CHECK(purpose IN ('commit_pubin','assert')),
     binding BLOB NOT NULL CHECK(length(binding)=32),

@@ -1,4 +1,4 @@
-//! Fixed Regtest STARK templates. Large WOTS keys stay outside the graph parameters.
+//! Fixed STARK templates. Large WOTS keys stay outside the graph parameters.
 use super::{
     Graph,
     input_scheme::{AssertInputScheme, Layout, MAX_CHUNKS_PER_INPUT, PUBLIC_CHUNKS, VERSION},
@@ -34,8 +34,6 @@ use goat::{
     },
 };
 use std::num::NonZeroU16;
-
-pub const ASSERT_TIMEOUT_BLOCKS: u16 = 12;
 
 pub const PAPER_LAYOUT: Layout =
     Layout { version: VERSION, input_bits: 520_832, gates: 175_411_008 };
@@ -135,6 +133,11 @@ impl Template {
         &self.tx
     }
 
+    /// Total value of the outputs this template spends.
+    pub fn input_amount(&self) -> Amount {
+        self.paths.iter().map(|path| path.prev.value).sum()
+    }
+
     /// Return the ALL signing message shared by every participant for this input.
     pub fn message(&self, index: usize) -> Result<Message> {
         let path = self.paths.get(index).context("unknown input")?;
@@ -212,7 +215,8 @@ pub struct Terms<'a> {
     pub guest: &'a OperatorCommitPubinPublicKey,
     pub genesis: Txid,
     pub gateway: [u8; 20],
-    pub timeout: NonZeroU16,
+    /// The graph's own timelocks, including the Assert-Timeout delay.
+    pub locks: goat::constants::TimelockConfig,
 }
 
 #[derive(Clone)]
@@ -261,12 +265,12 @@ impl Publication {
         let n = terms.committee;
         ensure!(n != op, "operator must not control committee paths");
         let net = graph.network();
-        let locks = crate::timelocks::default_timelock_config(net);
+        let locks = terms.locks;
         crate::timelocks::validate_stark_timelocks(net, &locks)?;
         let a = ConnectorA::new(net, &op, &n, &locks);
         let challenge = spend(&a, 1, Amount::from_sat(DUST_AMOUNT))?;
         let b = ConnectorB::new(net, &op);
-        let c = StarkConnector::funding(&n, &op);
+        let c = StarkConnector::funding(net, &n, &op);
         let guardian = GuardianConnector::new(net, &op);
         let f = ConnectorF::new(net, &op, &n, &locks);
         let kickoff = KickoffTransaction::with_budget(
@@ -280,7 +284,7 @@ impl Publication {
             budget,
         )
         .map_err(err)?;
-        let done = StarkConnector::done(&n);
+        let done = StarkConnector::done(net, &n);
         let mut challenges = vec![];
         let mut acks = vec![];
         for (i, &(tower, hash)) in terms.towers.iter().enumerate() {
@@ -310,6 +314,7 @@ impl Publication {
         );
         let reject = manifest.statement.reject_hash;
         let d = StarkConnector::dispute(
+            net,
             &op,
             NonZeroU16::new(locks.connector_d.try_into()?).context("zero Take2 lock")?,
             reject,
@@ -318,13 +323,16 @@ impl Publication {
             &constant,
             &terms.towers.iter().map(|(_, h)| *h).collect::<Vec<_>>(),
         );
-        let gate = StarkConnector::gate(&n, terms.timeout);
         let ranges = layout.shard_ranges();
+        // The timeout must leave room for every Reveal and Complete at this layout's size.
+        crate::timelocks::validate_assert_timeout(net, &locks, ranges.len().div_ceil(GROUP))?;
+        let timeout = NonZeroU16::new(locks.assert_timeout.try_into()?).context("zero timeout")?;
+        let gate = StarkConnector::gate(net, &n, timeout);
         let mut funding = Template::new(op, vec![]);
         funding.add(kickoff.connector_c_input().map_err(err)?, &c, 1)?;
         let mut paths = Vec::new();
         for (i, range) in ranges.iter().enumerate() {
-            let path = StarkConnector::reveal(&op, &keys[range.clone()], i == 0);
+            let path = StarkConnector::reveal(net, &op, &keys[range.clone()], i == 0);
             let sats = if i.is_multiple_of(GROUP) { SHARD } else { SHARD_FEE };
             funding.tx.output.push(output(&path, sats));
             paths.push(path);
@@ -450,6 +458,11 @@ impl Publication {
     /// Reveal inputs spend this txid, which is fixed before the Operator signs Funding.
     pub fn unsigned_funding(&self) -> &Transaction {
         self.funding.unsigned()
+    }
+
+    /// Value of Kickoff.C, the only input of Funding.
+    pub fn funding_amount(&self) -> Amount {
+        self.funding.input_amount()
     }
 
     /// The caller supplies the current active-chain A spend, or None after disconnection.

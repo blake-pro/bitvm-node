@@ -246,6 +246,20 @@ impl StorageProcessor<'_> {
         Ok(())
     }
 
+    /// Recorded Disprove candidates of a graph, newest first.
+    pub async fn disprove_candidates(
+        &mut self,
+        graph: Uuid,
+    ) -> anyhow::Result<Vec<bitcoin::Transaction>> {
+        let rows: Vec<Vec<u8>> = sqlx::query_scalar(
+            "SELECT raw_tx FROM disprove_candidate WHERE graph_id=? ORDER BY created_at DESC, rowid DESC",
+        )
+        .bind(graph)
+        .fetch_all(self.conn())
+        .await?;
+        rows.iter().map(|raw| Ok(bitcoin::consensus::deserialize(raw)?)).collect()
+    }
+
     /// Replace both observations, including NULL when a block is disconnected.
     pub async fn reconcile_graph_spends(
         &mut self,

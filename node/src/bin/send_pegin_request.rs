@@ -9,7 +9,7 @@
 //! Env:
 //! - BITVM_SECRET: node BTC private key (hex or seed:...)
 //! - GOAT_PRIVATE_KEY: node GoatNetwork private key
-//! - BITCOIN_NETWORK: regtest (required by M=1 prototype)
+//! - BITCOIN_NETWORK: bitcoin, testnet4, signet or regtest (required; mainnet also needs STARK_GC_ALLOW_MAINNET=1)
 //! - GOAT_CHAIN_URL: GoatNetwork RPC URL
 //! - GOAT_GATEWAY_CONTRACT_ADDRESS: Gateway contract address
 //!
@@ -60,7 +60,7 @@ struct Args {
     #[command(subcommand)]
     command: Commands,
 
-    /// Bitcoin network (regtest only for M=1 prototype)
+    /// Bitcoin network: bitcoin, testnet4, signet or regtest
     #[arg(long, env = ENV_BITCOIN_NETWORK, default_value = "regtest")]
     network: String,
 
