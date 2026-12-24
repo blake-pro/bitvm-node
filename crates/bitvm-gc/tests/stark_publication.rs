@@ -282,7 +282,7 @@ fn exercise(core: Option<&Core>) {
         .enumerate()
         .map(|(i, r)| {
             let end = offset + r.unsigned().input.len();
-            let tx = signed(r, None, &stacks[offset..end]);
+            let tx = signed(r, Some(&op), &stacks[offset..end]);
             assert_eq!(complete.input[i].previous_output, OutPoint::new(tx.compute_txid(), 0));
             for (j, input) in tx.input.iter().enumerate() {
                 assert_eq!(
@@ -488,6 +488,25 @@ fn exercise(core: Option<&Core>) {
         rpc.check(&timeout, false);
         rpc.mine(1);
         rpc.check(&timeout, false);
+        // The shard checks the Operator's key: the committee's signature does not open it, and
+        // a copied witness does not authorize another transaction.
+        let mut foreign = reveals[0].clone();
+        for (i, input) in foreign.input.iter_mut().enumerate() {
+            let mut stack = input.witness.to_vec();
+            let at = stack.len() - 3;
+            stack[at] = Signature {
+                signature: SECP256K1
+                    .sign_schnorr_no_aux_rand(&p.reveals[0].message(i).unwrap(), &n),
+                sighash_type: All,
+            }
+            .to_vec();
+            input.witness = bitcoin::Witness::from_slice(&stack);
+        }
+        rpc.check(&foreign, false);
+        let mut copied = reveals[0].clone();
+        copied.output[0] = pay_coin(copied.output[0].value);
+        rpc.check(&copied, false);
+        rpc.check(&reveals[0], true);
         for batch in reveals.chunks(10) {
             for tx in batch {
                 rpc.submit(tx);

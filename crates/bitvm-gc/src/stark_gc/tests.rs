@@ -104,13 +104,11 @@ fn public_only_evaluation_and_graph_binding() {
             };
             let publication = accepted.publication(NET, parent, &terms).unwrap();
             let reveal = &publication.reveals[0];
-            let sigs = (0..reveal.unsigned().input.len())
-                .map(|i| bitcoin::taproot::Signature {
-                    signature: SECP256K1.sign_schnorr_no_aux_rand(&reveal.message(i).unwrap(), &n),
-                    sighash_type: bitcoin::TapSighashType::All,
-                })
-                .collect::<Vec<_>>();
-            let signed = reveal.finalize(&sigs, &stacks).unwrap();
+            // The shard script checks the Operator's key; the committee's must not open it.
+            let signer =
+                Keypair::from_secret_key(SECP256K1, &SecretKey::from_slice(&[1; 32]).unwrap());
+            assert!(reveal.sign(&n).is_err());
+            let signed = reveal.finalize(&reveal.sign(&signer).unwrap(), &stacks).unwrap();
             assert!(
                 accepted
                     .evaluate(&publication.reveal_stacks(&[signed]).unwrap())

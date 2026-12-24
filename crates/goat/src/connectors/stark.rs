@@ -1,4 +1,5 @@
-//! STARK script paths. The aggregate key authorizes fixed transaction templates.
+//! STARK script paths. The aggregate key authorizes the fixed Complete and timeout templates;
+//! the Operator signs Funding and each Reveal.
 use super::base::{generate_default_tx_in, TaprootConnector};
 use crate::{
     assert_scripts::{LabelHash, OperatorCommitPubinPublicKey},
@@ -69,12 +70,16 @@ impl StarkConnector {
     }
 
     /// Bind one publication input to its Reveal before checking the shard's WOTS stack.
+    ///
+    /// A WOTS stack does not commit to the spending transaction, so without a signature anyone
+    /// could copy it from a broadcast Reveal and spend the shard elsewhere. The Operator's key is
+    /// enough: only the fixed Reveal creates the Done output that Complete needs.
     pub fn reveal(
-        committee: &XOnlyPublicKey,
+        operator: &XOnlyPublicKey,
         keys: &[WotsTranslationChunkPubkey],
         first: bool,
     ) -> Self {
-        let mut b = Builder::new().push_x_only_key(committee).push_opcode(OP_CHECKSIGVERIFY);
+        let mut b = Builder::new().push_x_only_key(operator).push_opcode(OP_CHECKSIGVERIFY);
         // Only WOTS pairs remain. Setup checks all ends together, including other shards.
         // The public-input dispute leaf also checks digit bounds above unrelated items.
         for (chunk, key) in keys.iter().enumerate() {

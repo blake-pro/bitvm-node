@@ -424,7 +424,7 @@
 <text x="2275" y="2271" font-size="14" fill="#315b80" font-weight="600" text-anchor="middle">i0–10: ALL + WOTS</text>
 </g>
 <text x="2425" y="2245" font-size="18" fill="#344557" font-weight="500" text-anchor="middle">Done-k</text>
-<text x="2350" y="2315" font-size="16" fill="#647588" font-weight="400" text-anchor="middle">up to 11 shard inputs</text>
+<text x="2350" y="2315" font-size="16" fill="#647588" font-weight="400" text-anchor="middle">Operator signs ≤ 11 shards</text>
 <rect x="2820" y="2160" width="300" height="234" rx="8" fill="#fff9e9" stroke="#c4a86b" />
 <path d="M2970,2172 V2382 M2832,2205 H3108" fill="none" stroke="#9aa5b2" stroke-width="1.4" />
 <rect x="2840" y="2222" width="110" height="32" rx="3" fill="#fff7ed" stroke="#dcaf72" />
@@ -651,11 +651,11 @@
 <text x="120" y="1512" font-size="20" fill="#536a82" font-weight="400" text-anchor="start">ACP = ANYONECANPAY; labels omit the SIGHASH_ prefix.</text>
 <text x="120" y="1555" font-size="20" fill="#536a82" font-weight="400" text-anchor="start">—: no transaction signature; sighash does not apply.</text>
 <text x="120" y="1598" font-size="20" fill="#536a82" font-weight="400" text-anchor="start">WOTS signs data; scripts validate preimages, labels and evidence.</text>
-<text x="120" y="1641" font-size="20" fill="#536a82" font-weight="400" text-anchor="start">ALL + WOTS: a committee signature and the Operator&#x27;s WOTS-signed circuit inputs.</text>
+<text x="120" y="1641" font-size="20" fill="#536a82" font-weight="400" text-anchor="start">ALL + WOTS: the Operator&#x27;s signature and its WOTS-signed circuit inputs.</text>
 <text x="120" y="1684" font-size="20" fill="#536a82" font-weight="400" text-anchor="start">Watchtower-Challenge signs W-j and Env-j with ALL, which binds the envelope.</text>
 <text x="120" y="1727" font-size="20" fill="#536a82" font-weight="400" text-anchor="start">Watchtower-Timeout: W-j uses ALL; ACK-j uses NONE.</text>
-<text x="120" y="1770" font-size="20" fill="#536a82" font-weight="400" text-anchor="start">The committee pre-signs Reveal, Complete and Assert-Timeout.</text>
-<text x="120" y="1813" font-size="20" fill="#536a82" font-weight="400" text-anchor="start">The Operator signs Funding (C) and Take-2 (D, F, G) at run time.</text>
+<text x="120" y="1770" font-size="20" fill="#536a82" font-weight="400" text-anchor="start">The committee pre-signs Complete and Assert-Timeout.</text>
+<text x="120" y="1813" font-size="20" fill="#536a82" font-weight="400" text-anchor="start">The Operator signs Funding (C), each Reveal and Take-2 (D, F, G) at run time.</text>
 <text x="120" y="1856" font-size="20" fill="#536a82" font-weight="400" text-anchor="start">Deposit uses ECDSA ALL; other illustrated ALL signatures use Taproot.</text>
 <text x="120" y="1899" font-size="20" fill="#536a82" font-weight="400" text-anchor="start">Additional wallet and fee inputs require their own signatures.</text>
 <text x="120" y="2035" font-size="25" fill="#324c68" font-weight="600" text-anchor="start">Reading the graph</text>

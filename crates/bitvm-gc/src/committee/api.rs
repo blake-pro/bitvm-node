@@ -692,7 +692,7 @@ fn key_agg_context(committee_pubkeys: &[PublicKey]) -> Result<KeyAggContext> {
     KeyAggContext::new(pubkeys).map_err(|e| anyhow::anyhow!("invalid committee key set: {e}"))
 }
 
-/// Consume a fresh committee nonce for one fixed Reveal, Complete or timeout input.
+/// Consume a fresh committee nonce for one fixed Complete or timeout input.
 pub fn stark_partial_signature(
     template: &crate::stark_gc::publication::Template,
     index: usize,

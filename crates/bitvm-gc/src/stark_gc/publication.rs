@@ -10,7 +10,7 @@ use bitcoin::{
     Amount, OutPoint, ScriptBuf, TapSighashType, Transaction, TxOut, Txid, Witness, XOnlyPublicKey,
     absolute,
     hashes::{Hash, hash160},
-    secp256k1::{Message, SECP256K1},
+    secp256k1::{Keypair, Message, SECP256K1},
     sighash::{Prevouts, SighashCache},
     taproot::{self, LeafVersion, TapLeafHash},
     transaction::Version,
@@ -104,7 +104,7 @@ pub struct Template {
 }
 
 impl Template {
-    /// Prepare one fixed transaction before the committee exchanges nonces.
+    /// Prepare one fixed transaction for its signer, the committee or the Operator.
     fn new(signer: XOnlyPublicKey, outputs: Vec<TxOut>) -> Self {
         Self {
             tx: Transaction {
@@ -148,7 +148,20 @@ impl Template {
         Ok(Message::from_digest(digest.to_byte_array()))
     }
 
-    /// Verify aggregate signatures and append exactly one frozen WOTS stack per Reveal input.
+    /// Sign every input with the template's own key, as the Operator does for Funding and Reveal.
+    pub fn sign(&self, key: &Keypair) -> Result<Vec<taproot::Signature>> {
+        ensure!(key.x_only_public_key().0 == self.signer, "wrong template signer");
+        (0..self.paths.len())
+            .map(|index| {
+                Ok(taproot::Signature {
+                    signature: SECP256K1.sign_schnorr(&self.message(index)?, key),
+                    sighash_type: TapSighashType::All,
+                })
+            })
+            .collect()
+    }
+
+    /// Verify the signer's signatures and append exactly one frozen WOTS stack per Reveal input.
     pub fn finalize(
         &self,
         sigs: &[taproot::Signature],
@@ -311,7 +324,7 @@ impl Publication {
         funding.add(kickoff.connector_c_input().map_err(err)?, &c, 1)?;
         let mut paths = Vec::new();
         for (i, range) in ranges.iter().enumerate() {
-            let path = StarkConnector::reveal(&n, &keys[range.clone()], i == 0);
+            let path = StarkConnector::reveal(&op, &keys[range.clone()], i == 0);
             let sats = if i.is_multiple_of(GROUP) { SHARD } else { SHARD_FEE };
             funding.tx.output.push(output(&path, sats));
             paths.push(path);
@@ -325,7 +338,7 @@ impl Publication {
         let mut complete =
             Template::new(n, vec![output(&d, balance - complete_fee - P2A_AMOUNT), p2a_output()]);
         for (group, parts) in paths.chunks(GROUP).enumerate() {
-            let mut reveal = Template::new(n, vec![output(&done, DONE), p2a_output()]);
+            let mut reveal = Template::new(op, vec![output(&done, DONE), p2a_output()]);
             for (j, path) in parts.iter().enumerate() {
                 let index = group * GROUP + j;
                 reveal.add(tx_output_input(&funding.tx, index).map_err(err)?, path, 0)?;
@@ -422,11 +435,11 @@ impl Publication {
         .map_err(err)
     }
 
-    /// The nonce, signature and replay order is fixed across all roles.
+    /// The nonce, signature and replay order is fixed across all roles. The Operator signs
+    /// Funding and every Reveal itself, so the committee signs only Complete and the timeout.
     pub fn committee_inputs(&self) -> impl Iterator<Item = (&Template, usize)> {
-        self.reveals
-            .iter()
-            .chain([&self.complete, &self.timeout])
+        [&self.complete, &self.timeout]
+            .into_iter()
             .flat_map(|tx| (0..tx.unsigned().input.len()).map(move |index| (tx, index)))
     }
 
@@ -434,7 +447,7 @@ impl Publication {
         OutPoint::new(self.complete.unsigned().compute_txid(), 0)
     }
 
-    /// Reveal signatures commit to this txid before the Operator supplies its witness.
+    /// Reveal inputs spend this txid, which is fixed before the Operator signs Funding.
     pub fn unsigned_funding(&self) -> &Transaction {
         self.funding.unsigned()
     }

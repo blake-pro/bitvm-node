@@ -1204,11 +1204,7 @@ async fn prover_assert(deps: &JobDeps, graph: BitvmGcGraph) -> Result<Step> {
             }
             let challenge = btc.get_tx(&spender).await?.filter(|tx| tx.compute_txid() == spender);
             let template = p.funding_for_challenge(challenge.as_ref())?;
-            let signature = bitcoin::taproot::Signature {
-                signature: bitcoin::secp256k1::SECP256K1.sign_schnorr(&template.message(0)?, &key),
-                sighash_type: bitcoin::TapSighashType::All,
-            };
-            Some(template.finalize(&[signature], &[])?)
+            Some(template.finalize(&template.sign(&key)?, &[])?)
         }
         Presence::Mempool => return after_blocks(deps, "waiting for Funding", 1),
         Presence::Confirmed => {
@@ -1306,12 +1302,9 @@ async fn prover_assert(deps: &JobDeps, graph: BitvmGcGraph) -> Result<Step> {
         broadcast_tx(btc, &funding).await?;
         return broadcast_pending(deps, "Funding");
     }
-    let mut sigs = graph.assert_sigs.as_slice();
+    // Each shard checks the Operator's own key, so a Reveal needs no committee signature.
     for t in &p.reveals {
         let tx = t.unsigned();
-        let (row, rest) =
-            sigs.split_at_checked(tx.input.len()).context("missing Reveal signatures")?;
-        sigs = rest;
         if !missing.contains(&tx.compute_txid()) {
             continue;
         }
@@ -1324,7 +1317,7 @@ async fn prover_assert(deps: &JobDeps, graph: BitvmGcGraph) -> Result<Step> {
                 )?)
             })
             .collect::<Result<Vec<_>>>()?;
-        broadcast_tx(btc, &t.finalize(row, &stacks)?).await?;
+        broadcast_tx(btc, &t.finalize(&t.sign(&key)?, &stacks)?).await?;
     }
     if !missing.is_empty() {
         info!(graph_id=%id,"Reveal batch broadcast");
@@ -1334,7 +1327,8 @@ async fn prover_assert(deps: &JobDeps, graph: BitvmGcGraph) -> Result<Step> {
     {
         return after_blocks(deps, "waiting for Reveal and WCI confirmations", 1);
     }
-    let (row, rest) = sigs
+    let (row, rest) = graph
+        .assert_sigs
         .split_at_checked(p.complete.unsigned().input.len())
         .context("missing Complete signatures")?;
     anyhow::ensure!(rest.len() == 1, "wrong timeout signature count");
