@@ -10,7 +10,6 @@ produces Operator and Watchtower proofs on demand. See the
 Run from the repository root:
 
 ```bash
-git submodule update --init third_party/bitvm-gc
 source ~/.zkm-toolchain/env
 export BITCOIN_NETWORK=testnet4 VERIFY_VK=false  # Phase 1 PoC only
 source scripts/stark-env.sh

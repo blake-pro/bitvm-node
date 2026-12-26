@@ -24,7 +24,6 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
-      - run: git submodule update --init third_party/bitvm-gc
 
       - name: Setup Xcode Command Line Tools
         if: matrix.os == 'macos-latest'

@@ -4,7 +4,7 @@ edition = "2024"
 
 [workspace]
 resolver = "3"
-exclude = ["third_party/bitvm-gc", "crates/reth-prover-compat"]
+exclude = ["crates/reth-prover-compat"]
 members = [
     "node",
     "proof-builder-rpc",
@@ -105,9 +105,9 @@ p3-multi-stark = { git = "https://github.com/ProjectZKM/Plonky3", rev = "c37bfaa
 
 
 bitvm-lib = { package = "bitvm-gc", path = "crates/bitvm-gc" }
-garbled-snark-verifier = { git = "https://github.com/GOATNetwork/bitvm-gc", rev = "ff134eb6b4deaa9795c6ac84ce4ab027dfb48e5a", features = ["_blake3"] }
+# Match whir-gc's rev verbatim so Cargo shares the same gate and label types.
+garbled-snark-verifier = { git = "https://github.com/GOATNetwork/bitvm-gc", rev = "10083d4", features = ["_blake3"] }
 
-#garbled-snark-verifier = { path = "../bitvm-gc/garbled-snark-verifier"}
 store = { path = "crates/store" }
 engine = { path = "crates/engine" }
 util = { path = "crates/util" }
@@ -199,6 +199,3 @@ zkm-build = { git = "https://github.com/blake-pro/Ziren", rev = "aadaf2e7cc04abe
 zkm-verifier = { git = "https://github.com/blake-pro/Ziren", rev = "aadaf2e7cc04abe4f5f5b2de2b4b512d25133458" }
 zkm-zkvm = { git = "https://github.com/blake-pro/Ziren", rev = "aadaf2e7cc04abe4f5f5b2de2b4b512d25133458" }
 zkm-lib = { git = "https://github.com/blake-pro/Ziren", rev = "aadaf2e7cc04abe4f5f5b2de2b4b512d25133458" }
-
-[patch."https://github.com/GOATNetwork/bitvm-gc"]
-garbled-snark-verifier = { path = "third_party/bitvm-gc/garbled-snark-verifier" }
