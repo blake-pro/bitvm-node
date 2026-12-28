@@ -49,8 +49,8 @@ For continuous proof generation and task recovery, use the
 [Proof Builder](../proof-builder-rpc/README.md). For complete local bridge
 scenarios, use the [end-to-end suite](../localnet/e2e/README.md).
 
-Every manifest and both lockfiles pin Ziren at revision `aadaf2e7` of the
-fork's `feat/binary-whir-blake3-rebased` branch, so a branch update cannot
+Every manifest and both lockfiles pin Ziren at revision `9b375716` of the
+fork's `feat/binary-stage-backend` branch, so a branch update cannot
 change a ProgramId. Guest public values are always hashed with BLAKE3; the
 build does not read `ZKM_IMM_WRAP_VK`. Until the revision is published, a
 clean machine needs a local checkout containing that commit. For a sibling

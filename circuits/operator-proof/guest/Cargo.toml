@@ -13,7 +13,7 @@ state-chain = { path = "../../crates/state-chain" }
 bitcoin-light-client-circuit = { path = "../../crates/bitcoin-light-client-circuit" }
 
 # Ziren
-zkm-zkvm = { git = "https://github.com/blake-pro/Ziren", rev = "aadaf2e7cc04abe4f5f5b2de2b4b512d25133458", features = ["verify", "imm-wrap-vk"] }
+zkm-zkvm = { git = "https://github.com/blake-pro/Ziren", rev = "9b375716af8ee19ed37de6a38daed7ad6bd3e42b", features = ["verify", "imm-wrap-vk"] }
 
 # Statically turns off logging
 tracing = { version = "0.1", features = ["max_level_trace"] }
