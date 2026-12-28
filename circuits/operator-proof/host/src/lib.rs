@@ -11,7 +11,7 @@ use header_chain::{
     CircuitBlockHeader, HeaderChainCircuitInput, HeaderChainPrevProofType, MMRHost,
     MMRInclusionProof,
 };
-pub use narrow::NarrowProof;
+pub use narrow::{ENV_NARROW_ENDPOINT, NarrowProof, set_narrow_endpoint};
 use proof_builder::ProverClient;
 use proof_builder::{LongRunning, ProofBuilder, ProofRequest};
 use state_chain::{

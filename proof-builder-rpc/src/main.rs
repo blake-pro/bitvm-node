@@ -307,6 +307,8 @@ async fn start_fleet_worker(
         gpu_endpoint = %env.gpu_endpoint,
         "starting proof builder as a Fleet app worker"
     );
+    // The replica's GPU server also proves the Operator's stages after compression.
+    operator_proof::set_narrow_endpoint(&env.gpu_endpoint)?;
     let runtime =
         ProverRuntime::fleet(env.gpu_endpoint.clone(), programs, opt.max_proof_attempts).await?;
     Ok((runtime, lock))
