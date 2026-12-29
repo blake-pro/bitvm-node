@@ -276,7 +276,7 @@ dependencies = [
 [[package]]
 name = "alloy-primitives"
 version = "1.4.1"
-source = "git+https://github.com/ziren-patches/core.git?branch=patch-alloy-primitives-1.4.1-ziren-v2.0.0#f9b391a20c4839658ca1a2e84f0db7c29fe002e5"
+source = "git+https://github.com/ziren-patches/core.git?branch=patch-alloy-primitives-1.4.1#9a486222bba5a50084aa1335bff9c66e051b80b1"
 dependencies = [
  "alloy-rlp",
  "bytes",
@@ -1109,7 +1109,7 @@ dependencies = [
 [[package]]
 name = "bls12_381"
 version = "0.8.0"
-source = "git+https://github.com/ziren-patches/bls12_381?branch=patch-0.8.0-ziren-v2.0.0#e1d7a7e6b21886f75741388effc55e9d24c49006"
+source = "git+https://github.com/ziren-patches/bls12_381?branch=patch-0.8.0#cf871ea6a81cb8adb504e5c23e024673191e7a4f"
 dependencies = [
  "cfg-if",
  "ff 0.13.1",
@@ -2291,7 +2291,7 @@ dependencies = [
 [[package]]
 name = "guest-executor"
 version = "0.1.0"
-source = "git+https://github.com/ProjectZKM/reth-processor#40d2786aac327992bd4fb78841c2d901703f2605"
+source = "git+https://github.com/ProjectZKM/reth-processor#22694737e6ffce01ea1252afe7a169dbcc313060"
 dependencies = [
  "alloy-consensus",
  "alloy-evm",
@@ -2770,7 +2770,7 @@ dependencies = [
 [[package]]
 name = "k256"
 version = "0.13.4"
-source = "git+https://github.com/ziren-patches/elliptic-curves?branch=patch-k256-0.13.4-ziren-v2.0.0#1fea831ab01702ee3c86f103117264cc340d86dc"
+source = "git+https://github.com/ziren-patches/elliptic-curves?branch=patch-k256-0.13.4#efb34a086e102cbfb9fbe4d899a3c6face56de9b"
 dependencies = [
  "cfg-if",
  "ecdsa",
@@ -2805,7 +2805,7 @@ dependencies = [
 [[package]]
 name = "kzg-rs"
 version = "0.2.7"
-source = "git+https://github.com/ziren-patches/kzg-rs?branch=patch-0.2.7-ziren-v2.0.0#d3c5fb7c17755f61475546e7bbaeac2c4190d8e7"
+source = "git+https://github.com/ziren-patches/kzg-rs?branch=patch-0.2.7#35725e54518a1b56ec908d12e77f3fc9891f643d"
 dependencies = [
  "bls12_381 0.8.0",
  "ff 0.13.1",
@@ -2943,7 +2943,7 @@ dependencies = [
 [[package]]
 name = "mpt"
 version = "0.1.0"
-source = "git+https://github.com/ProjectZKM/reth-processor#40d2786aac327992bd4fb78841c2d901703f2605"
+source = "git+https://github.com/ProjectZKM/reth-processor#22694737e6ffce01ea1252afe7a169dbcc313060"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -3207,7 +3207,7 @@ dependencies = [
 [[package]]
 name = "p256"
 version = "0.13.2"
-source = "git+https://github.com/ziren-patches/elliptic-curves?branch=patch-p256-0.13.2-ziren-v2.0.0#db4878ad39d9249673e9dd87d50432675c16ad6b"
+source = "git+https://github.com/ziren-patches/elliptic-curves?branch=patch-p256-0.13.2#ffc2601713d44e7171751c6f313449c7a3d12f4d"
 dependencies = [
  "ecdsa",
  "elliptic-curve",
@@ -3761,7 +3761,7 @@ dependencies = [
 [[package]]
 name = "primeorder"
 version = "0.13.1"
-source = "git+https://github.com/ziren-patches/elliptic-curves?branch=patch-p256-0.13.2-ziren-v2.0.0#db4878ad39d9249673e9dd87d50432675c16ad6b"
+source = "git+https://github.com/ziren-patches/elliptic-curves?branch=patch-p256-0.13.2#ffc2601713d44e7171751c6f313449c7a3d12f4d"
 dependencies = [
  "elliptic-curve",
 ]
@@ -3780,7 +3780,7 @@ dependencies = [
 [[package]]
 name = "primitives"
 version = "0.1.0"
-source = "git+https://github.com/ProjectZKM/reth-processor#40d2786aac327992bd4fb78841c2d901703f2605"
+source = "git+https://github.com/ProjectZKM/reth-processor#22694737e6ffce01ea1252afe7a169dbcc313060"
 dependencies = [
  "alloy-eips",
  "alloy-genesis",
@@ -5306,7 +5306,7 @@ dependencies = [
 [[package]]
 name = "substrate-bn"
 version = "0.6.0"
-source = "git+https://github.com/ziren-patches/bn?branch=patch-0.6.0#afa995636d66db06ed9302f104f4659bd9d4831e"
+source = "git+https://github.com/ziren-patches/bn?branch=patch-0.6.0#509192f90ef14511bfa64681b2d7c8333df13979"
 dependencies = [
  "bytemuck",
  "byteorder",

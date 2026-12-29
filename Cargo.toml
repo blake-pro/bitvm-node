@@ -195,7 +195,4 @@ rustdoc.all = "warn"
 zkm-sdk = { git = "https://github.com/ProjectZKM//Ziren", rev = "9b375716af8ee19ed37de6a38daed7ad6bd3e42b" }
 zkm-prover = { path = "crates/reth-prover-compat" }
 zkm-core-executor = { git = "https://github.com/ProjectZKM//Ziren", rev = "9b375716af8ee19ed37de6a38daed7ad6bd3e42b" }
-zkm-build = { git = "https://github.com/ProjectZKM//Ziren", rev = "9b375716af8ee19ed37de6a38daed7ad6bd3e42b" }
-zkm-verifier = { git = "https://github.com/ProjectZKM//Ziren", rev = "9b375716af8ee19ed37de6a38daed7ad6bd3e42b" }
-zkm-zkvm = { git = "https://github.com/ProjectZKM//Ziren", rev = "9b375716af8ee19ed37de6a38daed7ad6bd3e42b" }
 zkm-lib = { git = "https://github.com/ProjectZKM//Ziren", rev = "9b375716af8ee19ed37de6a38daed7ad6bd3e42b" }

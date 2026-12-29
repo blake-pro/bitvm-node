@@ -48,16 +48,18 @@ For continuous proof generation and task recovery, use the
 [Proof Builder](../proof-builder-rpc/README.md). For complete local bridge
 scenarios, use the [end-to-end suite](../localnet/e2e/README.md).
 
-Every manifest and both lockfiles pin Ziren at revision `9b375716` of
-`ProjectZKM/Ziren` (branch `feat/binary-stage-backend`), so a branch update
-cannot change a ProgramId. The pin is written `ProjectZKM//Ziren`, with two
-slashes: `reth-processor` depends on `ProjectZKM/Ziren` at `v2.0.0`, the
-workspaces patch that to the pin, and Cargo refuses a patch that points to
-the URL it patches. Both spellings name the same repository. Guest public
-values are always hashed with BLAKE3; the build does not read
-`ZKM_IMM_WRAP_VK`. To build from a sibling `Ziren` checkout containing that
-commit instead of fetching it, set these variables before the build in a
-fresh shell. This preserves the Git source identity used by the guest builds.
+Both workspaces pin Ziren to the GPU prover's revision, `9b375716` on
+`feat/binary-stage-backend`. The Operator depends on its Binary STARK and
+recursion crates. The precompile libraries and `reth-processor` follow
+Ziren's default branch, so both workspaces redirect those dependencies to
+the same pin. The double slash in `ProjectZKM//Ziren` gives Cargo a distinct
+patch source for the same repository. The host also uses `reth-prover-compat`
+to expose the binary SDK's prover components at the path Reth imports.
+
+Guest public values always use BLAKE3. The build ignores `ZKM_IMM_WRAP_VK`.
+To build from a sibling `Ziren` checkout containing the pinned commit, set
+these variables in a fresh shell. This preserves the Git source identity
+used by the guest builds.
 
 ```bash
 export CARGO_NET_GIT_FETCH_WITH_CLI=true
