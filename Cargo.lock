@@ -14825,7 +14825,7 @@ dependencies = [
 [[package]]
 name = "zkm-binary-recursion"
 version = "2.2.0"
-source = "git+https://github.com/blake-pro/Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
 dependencies = [
  "blake3",
  "num-bigint 0.5.1",
@@ -14862,7 +14862,7 @@ dependencies = [
 [[package]]
 name = "zkm-binary-stark"
 version = "2.2.0"
-source = "git+https://github.com/blake-pro/Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
 dependencies = [
  "p3-air 0.8.0",
  "p3-binary-field 0.8.0",
@@ -14891,7 +14891,7 @@ dependencies = [
 [[package]]
 name = "zkm-build"
 version = "2.2.0"
-source = "git+https://github.com/blake-pro/Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
 dependencies = [
  "anyhow",
  "cargo_metadata",
@@ -14902,7 +14902,7 @@ dependencies = [
 [[package]]
 name = "zkm-core-executor"
 version = "2.2.0"
-source = "git+https://github.com/blake-pro/Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
 dependencies = [
  "anyhow",
  "bincode",
@@ -14941,7 +14941,7 @@ dependencies = [
 [[package]]
 name = "zkm-core-jit"
 version = "2.2.0"
-source = "git+https://github.com/blake-pro/Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
 dependencies = [
  "dynasmrt",
  "serde",
@@ -14951,7 +14951,7 @@ dependencies = [
 [[package]]
 name = "zkm-core-machine"
 version = "2.2.0"
-source = "git+https://github.com/blake-pro/Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
 dependencies = [
  "bincode",
  "cfg-if",
@@ -15001,7 +15001,7 @@ dependencies = [
 [[package]]
 name = "zkm-cuda"
 version = "2.2.0"
-source = "git+https://github.com/blake-pro/Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
 dependencies = [
  "bincode",
  "ctrlc",
@@ -15019,7 +15019,7 @@ dependencies = [
 [[package]]
 name = "zkm-curves"
 version = "2.2.0"
-source = "git+https://github.com/blake-pro/Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
 dependencies = [
  "cfg-if",
  "curve25519-dalek 4.1.3",
@@ -15043,7 +15043,7 @@ dependencies = [
 [[package]]
 name = "zkm-derive"
 version = "2.2.0"
-source = "git+https://github.com/blake-pro/Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -15053,7 +15053,7 @@ dependencies = [
 [[package]]
 name = "zkm-lib"
 version = "2.2.0"
-source = "git+https://github.com/blake-pro/Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
 dependencies = [
  "bincode",
  "cfg-if",
@@ -15066,7 +15066,7 @@ dependencies = [
 [[package]]
 name = "zkm-pcs"
 version = "2.2.0"
-source = "git+https://github.com/blake-pro/Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
 dependencies = [
  "arrayref",
  "bincode",
@@ -15108,7 +15108,7 @@ dependencies = [
 [[package]]
 name = "zkm-poly"
 version = "2.2.0"
-source = "git+https://github.com/blake-pro/Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
 dependencies = [
  "itertools 0.13.0",
  "p3-field 0.8.0",
@@ -15117,7 +15117,7 @@ dependencies = [
 [[package]]
 name = "zkm-primitives"
 version = "2.2.0"
-source = "git+https://github.com/blake-pro/Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
 dependencies = [
  "bincode",
  "blake3",
@@ -15144,7 +15144,7 @@ dependencies = [
 [[package]]
 name = "zkm-prover"
 version = "2.2.0"
-source = "git+https://github.com/blake-pro/Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
 dependencies = [
  "anyhow",
  "bincode",
@@ -15190,7 +15190,7 @@ dependencies = [
 [[package]]
 name = "zkm-recursion-circuit"
 version = "2.2.0"
-source = "git+https://github.com/blake-pro/Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
 dependencies = [
  "hashbrown 0.14.5",
  "itertools 0.13.0",
@@ -15221,7 +15221,7 @@ dependencies = [
 [[package]]
 name = "zkm-recursion-compiler"
 version = "2.2.0"
-source = "git+https://github.com/blake-pro/Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
 dependencies = [
  "backtrace",
  "itertools 0.13.0",
@@ -15242,7 +15242,7 @@ dependencies = [
 [[package]]
 name = "zkm-recursion-core"
 version = "2.2.0"
-source = "git+https://github.com/blake-pro/Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
 dependencies = [
  "backtrace",
  "bincode",
@@ -15282,7 +15282,7 @@ dependencies = [
 [[package]]
 name = "zkm-recursion-derive"
 version = "2.2.0"
-source = "git+https://github.com/blake-pro/Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
 dependencies = [
  "quote",
  "syn 1.0.109",
@@ -15291,7 +15291,7 @@ dependencies = [
 [[package]]
 name = "zkm-recursion-gnark-ffi"
 version = "2.2.0"
-source = "git+https://github.com/blake-pro/Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
 dependencies = [
  "anyhow",
  "bincode",
@@ -15315,7 +15315,7 @@ dependencies = [
 [[package]]
 name = "zkm-recursion-r1cs"
 version = "2.2.0"
-source = "git+https://github.com/blake-pro/Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
 dependencies = [
  "blake3",
  "p3-binary-pcs",
@@ -15335,7 +15335,7 @@ dependencies = [
 [[package]]
 name = "zkm-sdk"
 version = "2.2.0"
-source = "git+https://github.com/blake-pro/Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -15383,7 +15383,7 @@ dependencies = [
 [[package]]
 name = "zkm-verifier"
 version = "2.2.0"
-source = "git+https://github.com/blake-pro/Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
 dependencies = [
  "anyhow",
  "bincode",
@@ -15410,7 +15410,7 @@ dependencies = [
 [[package]]
 name = "zkm-zkvm"
 version = "2.2.0"
-source = "git+https://github.com/blake-pro/Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
+source = "git+https://github.com/ProjectZKM//Ziren?rev=9b375716af8ee19ed37de6a38daed7ad6bd3e42b#9b375716af8ee19ed37de6a38daed7ad6bd3e42b"
 dependencies = [
  "bincode",
  "cfg-if",

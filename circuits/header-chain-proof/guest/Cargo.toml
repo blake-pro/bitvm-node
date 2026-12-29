@@ -12,7 +12,7 @@ header-chain = { path = "../../crates/header-chain" }
 borsh = { version = "1.5.3", features = ["derive"] }
 
 # Ziren
-zkm-zkvm = { git = "https://github.com/blake-pro/Ziren", rev = "9b375716af8ee19ed37de6a38daed7ad6bd3e42b", features = ["verify", "imm-wrap-vk"] }
+zkm-zkvm = { git = "https://github.com/ProjectZKM//Ziren", rev = "9b375716af8ee19ed37de6a38daed7ad6bd3e42b", features = ["verify", "imm-wrap-vk"] }
 
 # Statically turns off logging
 log = { version = "0.4", features = ["max_level_off", "release_max_level_off"] }

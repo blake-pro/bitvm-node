@@ -48,19 +48,22 @@ For continuous proof generation and task recovery, use the
 [Proof Builder](../proof-builder-rpc/README.md). For complete local bridge
 scenarios, use the [end-to-end suite](../localnet/e2e/README.md).
 
-Every manifest and both lockfiles pin Ziren at revision `9b375716` of the
-fork's `feat/binary-stage-backend` branch, so a branch update cannot
-change a ProgramId. Guest public values are always hashed with BLAKE3; the
-build does not read `ZKM_IMM_WRAP_VK`. Until the revision is published, a
-clean machine needs a local checkout containing that commit. For a sibling
-`Ziren` checkout, set these variables before the build in a fresh shell.
-This preserves the Git source identity used by the guest builds.
+Every manifest and both lockfiles pin Ziren at revision `9b375716` of
+`ProjectZKM/Ziren` (branch `feat/binary-stage-backend`), so a branch update
+cannot change a ProgramId. The pin is written `ProjectZKM//Ziren`, with two
+slashes: `reth-processor` depends on `ProjectZKM/Ziren` at `v2.0.0`, the
+workspaces patch that to the pin, and Cargo refuses a patch that points to
+the URL it patches. Both spellings name the same repository. Guest public
+values are always hashed with BLAKE3; the build does not read
+`ZKM_IMM_WRAP_VK`. To build from a sibling `Ziren` checkout containing that
+commit instead of fetching it, set these variables before the build in a
+fresh shell. This preserves the Git source identity used by the guest builds.
 
 ```bash
 export CARGO_NET_GIT_FETCH_WITH_CLI=true
 export GIT_CONFIG_COUNT=1
 export GIT_CONFIG_KEY_0="url.file://$(cd ../Ziren && pwd).insteadOf"
-export GIT_CONFIG_VALUE_0=https://github.com/blake-pro/Ziren
+export GIT_CONFIG_VALUE_0=https://github.com/ProjectZKM//Ziren
 ```
 
 Generate both manifests from the same binary on the deployment platform.
