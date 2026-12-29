@@ -84,7 +84,7 @@ digest uses all 32 BLAKE3 bytes. The Watchtower API returns the compressed proof
 The Operator authenticates the witness through the block's coinbase commitment
 before reading the compact 56-byte GWT2 header and Taproot envelope.
 
-The Operator publishes the bincode-encoded second Narrow proof, the 96-byte
+The Operator publishes the bincode-encoded fourth Narrow proof, the 96-byte
 public output and key/version sidecars. Keep the sibling `.ztap` file local.
 It contains the verifier tape and private input values for the GC adapter.
 The pending graph and node migrations are required before settlement testing.

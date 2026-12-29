@@ -59,15 +59,18 @@ restart.
 
 ## Operator Narrow rounds
 
-Outside Fleet, set `ZKM_NARROW_ENDPOINT` to the GPU server (its origin, or the
-same URL as `CUDA_ENDPOINT`) to prove the Operator's stages after compression
-there. Without it they run in this process on the CPU, where the last two
-rounds' 41- and 43-bit grinds take hours. The service checks that the server
-proved the four rounds this build pins; the server verifies each proof before it
-records the next tape. A job is identified by its request, so a retry after a
-lost connection or a restart finds the job already running or done. The server's
-proof and tape are taken as the service's own prover output: keep it on loopback
-or a private link.
+Outside Fleet, set `ZKM_NARROW_ENDPOINT` to the GPU server's origin or the same
+URL as `CUDA_ENDPOINT`. Otherwise the Operator's post-compression stages run
+locally on the CPU. The 40-bit folding grind in round three and the 42-bit
+grind in round four can take hours on a CPU.
+
+The service checks all four rounds against this build's schedule. The server
+verifies each proof before recording the next tape. Keep the connection on
+loopback or a private link because the service trusts the returned proof and tape.
+
+After a disconnect, resubmitting the same request finds the running or
+completed job while the GPU server still holds it in memory. If the GPU server
+restarts, the job must start again from the compressed proof.
 
 ## Operations
 

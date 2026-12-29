@@ -2,7 +2,7 @@
 //!
 //! The rounds after compression run on the Operator's GPU server when one is configured
 //! ([`ENV_NARROW_ENDPOINT`] or [`set_narrow_endpoint`]), and in this process on the CPU
-//! otherwise. The last two rounds grind up to 43 bits, which only a GPU does in minutes.
+//! otherwise. The folding grinds in rounds three and four are 40 and 42 bits, respectively.
 use std::sync::OnceLock;
 
 use anyhow::{Result, ensure};
