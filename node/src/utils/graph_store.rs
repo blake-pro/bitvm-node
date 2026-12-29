@@ -801,8 +801,7 @@ mod definition_tests {
         let db =
             LocalDB::new(&format!("sqlite:{}", dir.path().join("defs.db").display()), false).await;
         db.migrate().await;
-        let parameters =
-            admission_parameters(crate::env::get_network(), crate::utils::min_required_verifier());
+        let parameters = admission_parameters(crate::env::get_network());
         let (instance_id, graph_id) =
             (parameters.instance_parameters.instance_id, parameters.graph_id);
         let raw_data = serde_json::json!({"parameters":parameters,"operator_pre_signed":false,"committee_pre_signed":false,"operator_pre_sigs":null,"committee_pre_sigs":null}).to_string();

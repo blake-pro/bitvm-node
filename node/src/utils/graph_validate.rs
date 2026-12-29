@@ -14,8 +14,7 @@ use bitvm_lib::types::{
 };
 use client::{btc_chain::BTCClient, goat_chain::GOATClient};
 use goat::transactions::pre_signed::PreSignedTransaction;
-use libp2p::PeerId;
-use secp256k1::schnorr::Signature as SchnorrSignature;
+#[cfg(test)]
 use std::str::FromStr;
 use store::localdb::{GraphQuery, LocalDB};
 
@@ -25,7 +24,6 @@ use bitvm_lib::transactions::base::BaseTransaction;
 
 use super::endorse::{
     get_graph_digest, verify_graph_endorsement_digest, verify_graph_params_endorsement,
-    verify_verifier_graph_params_endorsement,
 };
 use super::goat_chain::read_instance_info_from_goat;
 use super::graph_store::load_validated_graph_definition;
@@ -43,11 +41,6 @@ pub fn min_required_operator() -> usize {
 pub fn min_required_watchtower() -> usize {
     // todo!("get min required watchtower number")
     1
-}
-
-pub fn min_required_verifier() -> usize {
-    get_min_required_verifier()
-        .unwrap_or_else(|error| panic!("invalid verifier count configuration: {error}"))
 }
 
 /// Checks graph Watchtower membership, uniqueness, and supported count.
@@ -258,7 +251,8 @@ pub fn validate_graph_preflight(parameters: &BitvmGcGraphParameters) -> Result<(
     validate_graph_policy(parameters)
 }
 
-pub async fn validate_init_graph_base(
+/// Check the operator proposal against both chains and local artifacts before committee signing.
+pub async fn validate_init_graph(
     local_db: &LocalDB,
     btc_client: &BTCClient,
     goat_client: &GOATClient,
@@ -359,85 +353,6 @@ pub async fn operator_stake_status(
         });
     }
     Ok(OperatorStakeStatus::Staked)
-}
-
-pub async fn validate_verifier_graph_params_endorsements(
-    goat_client: &GOATClient,
-    graph: &SimplifiedBitvmGcGraph,
-    verifier_endorsements: &[(PublicKey, usize, String, SchnorrSignature)],
-) -> Result<()> {
-    let expected_verifier_num = graph.parameters.gc_data.len();
-    if verifier_endorsements.len() != expected_verifier_num {
-        bail!(SpecialError::InvalidGraph(format!(
-            "verifier params endorsement count {} does not match GC slot count {}",
-            verifier_endorsements.len(),
-            expected_verifier_num
-        )));
-    }
-
-    let mut seen_pubkeys = std::collections::HashSet::new();
-    let mut seen_indices = std::collections::HashSet::new();
-    let mut seen_peers = std::collections::HashSet::new();
-    for (verifier_pubkey, verifier_index, verifier_peer_id, signature) in verifier_endorsements {
-        let peer =
-            PeerId::from_str(verifier_peer_id).context("invalid verifier endorsement peer")?;
-        if !seen_peers.insert(peer) {
-            bail!(SpecialError::InvalidGraph("duplicate verifier endorsement peer".into()));
-        }
-        if *verifier_index >= expected_verifier_num {
-            bail!(SpecialError::InvalidGraph(format!(
-                "verifier params endorsement index {verifier_index} out of range"
-            )));
-        }
-        let slot_pubkey = graph.parameters.gc_data[*verifier_index].verifier_pubkey;
-        if slot_pubkey != *verifier_pubkey {
-            bail!(SpecialError::InvalidGraph(format!(
-                "verifier params endorsement slot mismatch at index {verifier_index}: signature pubkey={}, graph pubkey={slot_pubkey}",
-                verifier_pubkey
-            )));
-        }
-        if !seen_pubkeys.insert(XOnlyPublicKey::from(*verifier_pubkey)) {
-            bail!(SpecialError::InvalidGraph(format!(
-                "duplicate verifier params endorsement pubkey: {verifier_pubkey}"
-            )));
-        }
-        if !seen_indices.insert(*verifier_index) {
-            bail!(SpecialError::InvalidGraph(format!(
-                "duplicate verifier params endorsement index: {verifier_index}"
-            )));
-        }
-        let ok = verify_verifier_graph_params_endorsement(verifier_pubkey, graph, signature)?;
-        if !ok {
-            bail!(SpecialError::InvalidGraph(format!(
-                "invalid verifier params endorsement signature for {verifier_pubkey}"
-            )));
-        }
-    }
-
-    for (_, _, peer, _) in verifier_endorsements {
-        let peer = PeerId::from_str(peer)?;
-        if !goat_client
-            .committee_mana_is_verifier(&peer.to_bytes())
-            .await
-            .context("recheck verifier registration before committee setup")?
-        {
-            bail!(SpecialError::InvalidGraph(
-                "endorsement peer is not a registered verifier".into()
-            ));
-        }
-    }
-    Ok(())
-}
-
-pub async fn validate_init_graph(
-    local_db: &LocalDB,
-    btc_client: &BTCClient,
-    goat_client: &GOATClient,
-    graph: &SimplifiedBitvmGcGraph,
-    verifier_endorsements: &[(PublicKey, usize, String, SchnorrSignature)],
-) -> Result<()> {
-    validate_init_graph_base(local_db, btc_client, goat_client, graph).await?;
-    validate_verifier_graph_params_endorsements(goat_client, graph, verifier_endorsements).await
 }
 
 pub async fn validate_finalized_graph(
@@ -665,7 +580,7 @@ mod admission_tests {
         db.migrate().await;
         let (btc, _) = BTCClient::new_mock_client();
         let (goat, _) = GOATClient::new_mock_client();
-        let parameters = admission_parameters(get_network(), min_required_verifier());
+        let parameters = admission_parameters(get_network());
         for case in 0..4 {
             let mut bad = parameters.clone();
             match case {
@@ -676,7 +591,7 @@ mod admission_tests {
             }
             let bad = definition(bad);
             for error in [
-                validate_init_graph_base(&db, &btc, &goat, &bad).await.err().unwrap(),
+                validate_init_graph(&db, &btc, &goat, &bad).await.err().unwrap(),
                 validate_finalized_graph(&btc, &goat, &bad, &[], &[]).await.err().unwrap(),
             ] {
                 assert!(
@@ -690,7 +605,7 @@ mod admission_tests {
         // reconstruction, so reaching the RPC error proves binding runs first.
         let next = definition(parameters);
         for error in [
-            validate_init_graph_base(&db, &btc, &goat, &next).await.err().unwrap(),
+            validate_init_graph(&db, &btc, &goat, &next).await.err().unwrap(),
             validate_finalized_graph(&btc, &goat, &next, &[], &[]).await.err().unwrap(),
         ] {
             assert!(

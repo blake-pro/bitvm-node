@@ -9,7 +9,6 @@ use super::common::{
 use super::graph::*;
 use super::graph_fetch::GraphLookup;
 use super::graph_pegout::*;
-use super::jobs::Plan;
 use async_trait::async_trait;
 use bitvm_lib::actors::Actor;
 use engine::{
@@ -389,13 +388,6 @@ async fn settle() {
     tokio::time::sleep(Duration::from_millis(400)).await;
 }
 
-/// The plan a sealed proof collection returns: build the definition.
-fn build_plan() -> GraphPlan {
-    let mut plan = GraphPlan::noted("proofs sealed");
-    plan.then(JOB_BUILD_GRAPH, Vec::new(), None);
-    plan
-}
-
 fn build_ready_id(graph_id: Uuid) -> String {
     build_ready_event(graph_id).event_id
 }
@@ -471,15 +463,12 @@ async fn own_messages_and_unhandled_roles_are_ignored() {
     let t = start(Actor::Operator, false).await;
     let (instance_id, graph_id) = (Uuid::new_v4(), Uuid::new_v4());
     // From this node: nothing to do.
-    let own = t.submit(t.message("VerifierReady", LOCAL_PEER, instance_id, graph_id, None)).await;
+    let own = t.submit(t.message("GraphFinalize", LOCAL_PEER, instance_id, graph_id, None)).await;
     t.wait_inbox(&own, EngineInboxState::Applied).await;
     // An operator never ingests a CreateGraph.
     let foreign =
         t.submit(t.message("CreateGraph", "peer-x", instance_id, graph_id, Some(0))).await;
     t.wait_inbox(&foreign, EngineInboxState::Failed).await;
-    // A VerifierReady without a pending session is dropped.
-    let stray = t.submit(t.message("VerifierReady", "peer-v", instance_id, graph_id, None)).await;
-    t.wait_inbox(&stray, EngineInboxState::Applied).await;
     settle().await;
     assert!(t.calls().is_empty());
     t.stop().await;
@@ -641,60 +630,49 @@ async fn round_values_wait_for_the_definition_and_stop_once_the_round_is_over() 
 // ---------------------------------------------------------- operator start
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn operator_start_rejects_a_different_pending_session() {
+    let t = start(Actor::Operator, false).await;
+    let graph_id = Uuid::new_v4();
+    t.insert_session(Uuid::new_v4(), graph_id).await;
+    let start_id =
+        t.submit(operator_start_event(Uuid::new_v4(), graph_id, OPERATOR).unwrap()).await;
+    t.wait_inbox(&start_id, EngineInboxState::Applied).await;
+    t.wait_inbox(&build_ready_id(graph_id), EngineInboxState::Failed).await;
+    assert!(t.jobs_of(graph_id).await.is_empty());
+    t.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_operator_start_runs_the_setup_and_posting_closes_every_delivery() {
     let t = start(Actor::Operator, false).await;
     let instance_id = Uuid::new_v4();
     let graph_id = Uuid::new_v4();
+    t.db.acquire()
+        .await
+        .unwrap()
+        .upsert_pending_graph_init(&instance_id, OPERATOR, &graph_id)
+        .await
+        .unwrap();
     t.script(
-        JOB_OPERATOR_INIT,
+        JOB_BUILD_GRAPH,
         GraphPlan {
-            messages: vec![planned(graph_id, "InitGraph", PHASE_SETUP, None)],
-            state: GraphStateUpdate { instance_id: Some(instance_id), ..Default::default() },
+            messages: vec![planned(graph_id, "CreateGraph", PHASE_COLLECT, Some("peer-c"))],
+            state: GraphStateUpdate { graph_nonce: Some(0), ..Default::default() },
+            delete_pending_session: true,
             ..Default::default()
         },
     );
     let start_id = t.submit(operator_start_event(instance_id, graph_id, OPERATOR).unwrap()).await;
     t.wait_inbox(&start_id, EngineInboxState::Applied).await;
-    let init =
-        t.wait_outbox(&outbox_id(graph_id, "InitGraph", None), EngineOutboxState::Open).await;
-    assert_eq!(init.phase_ref, PHASE_SETUP);
-    let calls = t.calls();
-    assert_eq!(calls.len(), 1);
-    let params: OperatorStart = bincode::deserialize(&calls[0].1).unwrap();
-    assert_eq!(params.instance_id, instance_id);
-
-    // The build job delivers CreateGraph with its ack set and closes InitGraph.
-    t.script(
-        JOB_BUILD_GRAPH,
-        GraphPlan {
-            messages: vec![planned(graph_id, "CreateGraph", PHASE_COLLECT, Some("peer-v"))],
-            close_rows: vec![outbox_id(graph_id, "InitGraph", None)],
-            state: GraphStateUpdate { graph_nonce: Some(0), ..Default::default() },
-            ..Default::default()
-        },
-    );
-    // Reached through a plan of another job: VerifierReady needs a session.
-    let mut storage = t.db.acquire().await.unwrap();
-    storage.upsert_pending_graph_init(&instance_id, OPERATOR, &graph_id).await.unwrap();
-    drop(storage);
-    t.script(
-        JOB_INGEST_VERIFIER_READY,
-        GraphPlan {
-            next: vec![NextJob {
-                action: JOB_BUILD_GRAPH.to_string(),
-                params: vec![],
-                delay_secs: None,
-            }],
-            ..Default::default()
-        },
-    );
-    let circuits =
-        t.submit(t.message("VerifierReady", "peer-v", instance_id, graph_id, None)).await;
-    t.wait_inbox(&circuits, EngineInboxState::Applied).await;
     let create =
         t.wait_outbox(&outbox_id(graph_id, "CreateGraph", None), EngineOutboxState::Open).await;
-    assert_eq!(create.ack_set.unwrap().get("peer-v").map(String::as_str), Some("delivery"));
-    t.wait_outbox(&outbox_id(graph_id, "InitGraph", None), EngineOutboxState::Closed).await;
+    assert_eq!(create.ack_set.unwrap(), BTreeMap::from([("peer-c".into(), "delivery".into())]));
+    let calls = t.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, JOB_BUILD_GRAPH);
+    let params: OperatorStart = bincode::deserialize(&calls[0].1).unwrap();
+    assert_eq!(params.instance_id, instance_id);
+    assert!(t.session(graph_id).await.is_none());
 
     // Posted on Goat: the watcher's status write plus the posted event close
     // everything that is left and move the phase on.
@@ -809,10 +787,8 @@ async fn a_start_and_its_build_do_not_wait_for_the_previous_slot() {
     t.insert_graph(previous_instance, 0, GraphStatus::OperatorPresigned).await;
     let (instance_id, graph_id) = (Uuid::new_v4(), Uuid::new_v4());
     t.insert_session(instance_id, graph_id).await;
-    t.script(JOB_OPERATOR_INIT, build_plan());
     let start_id = t.submit(operator_start_event(instance_id, graph_id, OPERATOR).unwrap()).await;
     assert!(t.wait_inbox(&start_id, EngineInboxState::Applied).await.waiting_ref.is_none());
-    t.wait_job(graph_id, JOB_OPERATOR_INIT, EngineJobState::Done).await;
     t.wait_inbox(&build_ready_id(graph_id), EngineInboxState::Applied).await;
     t.wait_job(graph_id, JOB_BUILD_GRAPH, EngineJobState::Done).await;
     t.stop().await;
@@ -826,10 +802,10 @@ async fn a_failed_instance_settles_its_slot_and_drops_its_own_pending_start() {
     let failed_instance = t.insert_instance(InstanceBridgeInStatus::UserCanceled).await;
     t.insert_graph(failed_instance, 3, GraphStatus::OperatorPresigned).await;
     let (instance_id, graph_id) = (Uuid::new_v4(), Uuid::new_v4());
-    t.script(JOB_OPERATOR_INIT, GraphPlan::noted("started"));
+    t.insert_session(instance_id, graph_id).await;
     let start_id = t.submit(operator_start_event(instance_id, graph_id, OPERATOR).unwrap()).await;
     t.wait_inbox(&start_id, EngineInboxState::Applied).await;
-    t.wait_job(graph_id, JOB_OPERATOR_INIT, EngineJobState::Done).await;
+    t.wait_job(graph_id, JOB_BUILD_GRAPH, EngineJobState::Done).await;
 
     // A start for an instance that failed meanwhile drops its session.
     let doomed_instance = t.insert_instance(InstanceBridgeInStatus::UserDiscarded).await;
@@ -924,12 +900,10 @@ async fn builds_of_one_operator_run_one_at_a_time() {
     t.jobs.hold(JOB_BUILD_GRAPH);
 
     // A starts on an empty chain and builds slot 0.
-    t.script(JOB_OPERATOR_INIT, build_plan());
     let start_a = t.submit(operator_start_event(instance_a, graph_a, OPERATOR).unwrap()).await;
     t.wait_inbox(&start_a, EngineInboxState::Applied).await;
     t.wait_job(graph_a, JOB_BUILD_GRAPH, EngineJobState::Running).await;
     // B starts meanwhile; only its build waits, on the slot A is taking.
-    t.script(JOB_OPERATOR_INIT, build_plan());
     let start_b = t.submit(operator_start_event(instance_b, graph_b, OPERATOR).unwrap()).await;
     assert!(t.wait_inbox(&start_b, EngineInboxState::Applied).await.waiting_ref.is_none());
     let ready_b = t.wait_waiting(&build_ready_id(graph_b)).await;
@@ -955,7 +929,6 @@ async fn a_build_of_a_failed_instance_does_not_hold_the_next_build() {
     t.insert_session(instance_a, graph_a).await;
     t.insert_session(instance_b, graph_b).await;
     t.jobs.hold(JOB_BUILD_GRAPH);
-    t.script(JOB_OPERATOR_INIT, build_plan());
     let start_a = t.submit(operator_start_event(instance_a, graph_a, OPERATOR).unwrap()).await;
     t.wait_inbox(&start_a, EngineInboxState::Applied).await;
     t.wait_job(graph_a, JOB_BUILD_GRAPH, EngineJobState::Running).await;
@@ -964,7 +937,6 @@ async fn a_build_of_a_failed_instance_does_not_hold_the_next_build() {
     // there, as on a node that applied the failure without this check): B's
     // build does not wait on it.
     t.set_instance_status(instance_a, InstanceBridgeInStatus::Timeout).await;
-    t.script(JOB_OPERATOR_INIT, build_plan());
     let start_b = t.submit(operator_start_event(instance_b, graph_b, OPERATOR).unwrap()).await;
     t.wait_inbox(&start_b, EngineInboxState::Applied).await;
     let ready_b = t.wait_inbox(&build_ready_id(graph_b), EngineInboxState::Applied).await;
@@ -1016,11 +988,9 @@ async fn a_session_unfinished_at_the_abandon_height_is_released() {
 
     // A's build is running and B's build waits behind it when A's instance
     // passes the abandon height: A's session goes and B builds.
-    t.script(JOB_OPERATOR_INIT, build_plan());
     let start_a = t.submit(operator_start_event(instance_a, graph_a, OPERATOR).unwrap()).await;
     t.wait_inbox(&start_a, EngineInboxState::Applied).await;
     t.wait_job(graph_a, JOB_BUILD_GRAPH, EngineJobState::Running).await;
-    t.script(JOB_OPERATOR_INIT, build_plan());
     let start_b = t.submit(operator_start_event(instance_b, graph_b, OPERATOR).unwrap()).await;
     t.wait_inbox(&start_b, EngineInboxState::Applied).await;
     t.wait_waiting(&build_ready_id(graph_b)).await;
@@ -1037,7 +1007,7 @@ async fn a_session_unfinished_at_the_abandon_height_is_released() {
     t.wait_inbox(&start_c, EngineInboxState::Applied).await;
     settle().await;
     assert!(t.session(graph_c).await.is_none());
-    assert_eq!(t.called(JOB_OPERATOR_INIT).len(), 2, "C never starts");
+    assert!(t.jobs_of(graph_c).await.is_empty(), "C never starts");
     t.stop().await;
 }
 
@@ -1461,17 +1431,12 @@ async fn a_copy_stored_after_its_instance_failed_is_obsoleted_by_its_scan() {
 mod setup_admission_tests;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn reorg_retracts_spends_without_replacing_the_verifier() {
+async fn reorg_retracts_spends_on_a_verifier() {
     use GraphStatus::*;
     use client::goat_chain::DisproveTxType;
     let t = start(Actor::Verifier, false).await;
     let instance = t.insert_instance(InstanceBridgeInStatus::RelayerL2Minted).await;
     let graph = t.insert_graph(instance, 1, Challenge).await;
-    {
-        let mut db = t.db.acquire().await.unwrap();
-        assert!(db.bind_stark_peer(graph, instance, "verifier", "first").await.unwrap());
-        assert!(!db.bind_stark_peer(graph, instance, "other", "second").await.unwrap());
-    }
     for (height, from, to, challenge, d) in [
         (101, Challenge, Disprove, Some(txid(1)), Some(txid(2))),
         (102, Disprove, Challenge, None, None),
@@ -1495,10 +1460,6 @@ async fn reorg_retracts_spends_without_replacing_the_verifier() {
         assert_eq!(row.status, to.to_string());
         assert_eq!(row.disprove_txid.map(|tx| tx.0), d);
         assert_eq!(row.challenge_txid.map(|tx| tx.0), challenge);
-        assert_eq!(
-            db.stark_peer(graph, instance).await.unwrap(),
-            Some(("verifier".into(), "first".into()))
-        );
     }
     t.stop().await;
 }

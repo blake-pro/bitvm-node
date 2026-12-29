@@ -59,7 +59,7 @@ pub trait GarblingValidityProof {
 pub struct M1;
 impl GarblingValidityProof for M1 {
     fn commit(&self, statement: &Statement) -> Result<Digest> {
-        let mut h = blake3::Hasher::new_derive_key("GOAT STARK GC M=1 transcript v1");
+        let mut h = blake3::Hasher::new_derive_key("GOAT STARK GC M=1 transcript v2");
         h.update(&bincode::serialize(statement)?);
         Ok(*h.finalize().as_bytes())
     }

@@ -9,18 +9,14 @@ use super::graph::{
     ALL_JOBS, GRAPH_KIND, GraphPlan, GraphStateUpdate, JOB_BUILD_GRAPH, JOB_COMMITTEE_ENDORSE,
     JOB_COMMITTEE_INGEST_GRAPH, JOB_COMMITTEE_NONCES, JOB_COMMITTEE_PRESIGN, JOB_COMMITTEE_VOTE,
     JOB_FETCH_GRAPH, JOB_FINALIZE_GRAPH, JOB_INGEST_ENDORSEMENT, JOB_INGEST_FINALIZED,
-    JOB_INGEST_NONCES, JOB_INGEST_PRESIGN, JOB_INGEST_VERIFIER_ENDORSEMENT,
-    JOB_INGEST_VERIFIER_READY, JOB_INGEST_VOTE, JOB_OPERATOR_INIT, JOB_POST_GRAPH_DATA,
-    JOB_VERIFIER_SETUP, JOB_VERIFIER_VALIDATE_GRAPH, OperatorStart, PHASE_COLLECT, PHASE_DELIVER,
-    PHASE_ENDORSE, PHASE_SETUP, PHASE_SIGNING, graph_pulled_event, graph_ref, outbox_id, retired,
+    JOB_INGEST_NONCES, JOB_INGEST_PRESIGN, JOB_INGEST_VOTE, JOB_POST_GRAPH_DATA, OperatorStart,
+    PHASE_COLLECT, PHASE_DELIVER, PHASE_SIGNING, graph_pulled_event, graph_ref, outbox_id, retired,
     slot_ref,
 };
 use super::graph_fetch::{GraphLookup, fetch_and_store_graph};
 use super::graph_pegout::PEGOUT_JOBS;
 use super::graph_pegout_jobs::run_pegout_step;
-use super::graph_setup::{
-    build_signed_init_graph, find_verifier_index_by_pubkey, message_identity_matches,
-};
+use super::graph_setup::message_identity_matches;
 use super::jobs::{
     JobDeps, Plan, aggregate_uuid, author_peer, committee_pubkeys, decode_inbound,
     ensure_committee_sender, gate_closed, instance_status, local_member, local_operator,
@@ -33,27 +29,21 @@ use crate::error::{FailureClass, SpecialError, classify_failure};
 use crate::gc_artifact_store::StarkRuntime;
 use crate::messages::{
     AggNonceConsensus, CommitteePresign, CreateGraph, EndorseGraph, GOATMessage,
-    GOATMessageContent, GraphFinalize, NonceGeneration, VerifierGraphParamsEndorsement,
-    VerifierReady, sign_verifier_ready, verify_init_graph_signature,
-    verify_verifier_ready_signature,
+    GOATMessageContent, GraphFinalize, NonceGeneration,
 };
 use crate::utils::{
-    OperatorStakeStatus, build_genesis_prekickoff_tx, build_graph_params, build_prekickoff_params,
-    endorse_graph, endorse_graph_params, get_committee_agg_nonce_consensus_for_graph,
+    build_genesis_prekickoff_tx, build_graph_params, build_prekickoff_params, endorse_graph,
+    endorse_graph_params, get_committee_agg_nonce_consensus_for_graph,
     get_committee_endorsements_for_graph, get_committee_params_endorsements_for_graph,
     get_committee_partial_sigs_for_graph, get_committee_partial_sigs_for_graph_member,
     get_committee_pub_nonces_for_graph, get_current_prekickoff_tx, get_graph,
-    get_instance_parameters, get_verifier_graph_params_endorsements_for_graph,
-    mark_graph_as_endorsed, operator_stake_status, order_committee_values,
-    pending_graph_belongs_to_operator, refresh_graph, sign_verifier_graph_params,
+    get_instance_parameters, mark_graph_as_endorsed, order_committee_values,
+    pending_graph_belongs_to_operator, refresh_graph,
     store_committee_agg_nonce_consensus_for_graph, store_committee_endorsement_for_graph,
     store_committee_endorsements_for_graph, store_committee_partial_sigs_for_graph,
     store_committee_pub_nonces_for_graph, store_finalized_graph_if_needed,
-    store_operator_presigned_graph, store_verifier_graph_params_endorsement,
-    validate_committee_with_evm_address, validate_finalized_graph, validate_init_graph,
-    validate_init_graph_base, validate_verifier_graph_params_endorsements,
-    verify_graph_endorsement, verify_graph_params_endorsement,
-    verify_verifier_graph_params_endorsement,
+    store_operator_presigned_graph, validate_committee_with_evm_address, validate_finalized_graph,
+    validate_init_graph, verify_graph_endorsement, verify_graph_params_endorsement,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
@@ -64,10 +54,8 @@ use bitvm_lib::committee::{
     push_committee_pre_signatures, signature_aggregation, verify_graph_committee_partial_sigs,
     verify_nonce_signatures,
 };
-use bitvm_lib::keys::{CommitteeMasterKey, VerifierMasterKey};
-use bitvm_lib::operator::{
-    generate_bitvm_graph, operator_pre_sign, verify_graph_operator_pre_signatures,
-};
+use bitvm_lib::keys::CommitteeMasterKey;
+use bitvm_lib::operator::{generate_bitvm_graph, operator_pre_sign};
 use bitvm_lib::types::{BitvmGcGraph, SimplifiedBitvmGcGraph};
 use client::goat_chain::PeginStatus;
 use engine::{EngineBuilder, JobContext, JobOutcome, JobRunner};
@@ -171,15 +159,8 @@ async fn run_step(
     attempts: i64,
 ) -> Result<Step> {
     match action {
-        JOB_OPERATOR_INIT => operator_init_graph(deps, graph_id, params).await,
-        JOB_VERIFIER_SETUP => verifier_setup(deps, graph_id, params).await,
-        JOB_INGEST_VERIFIER_READY => ingest_verifier_ready(deps, graph_id, params).await,
         JOB_BUILD_GRAPH => build_graph(deps, graph_id, params).await,
-        JOB_VERIFIER_VALIDATE_GRAPH => verifier_validate_graph(deps, graph_id, params).await,
         JOB_COMMITTEE_INGEST_GRAPH => committee_ingest_graph(deps, graph_id, params).await,
-        JOB_INGEST_VERIFIER_ENDORSEMENT => {
-            ingest_verifier_endorsement(deps, graph_id, params).await
-        }
         JOB_COMMITTEE_NONCES => committee_nonces(deps, graph_id, params).await,
         JOB_INGEST_NONCES => ingest_nonces(deps, graph_id, params).await,
         JOB_COMMITTEE_VOTE => committee_vote(deps, graph_id, params).await,
@@ -312,124 +293,23 @@ fn invalid<T>(message: impl Into<String>) -> Result<T> {
 
 // ----------------------------------------------------------------- operator
 
-async fn operator_init_graph(_deps: &JobDeps, graph_id: Uuid, params: &[u8]) -> Result<Step> {
+/// Build a pending session only if it still belongs to the local operator.
+async fn build_graph(deps: &JobDeps, graph_id: Uuid, params: &[u8]) -> Result<Step> {
     crate::env::stark_network()?;
-    let start: OperatorStart = bincode::deserialize(params).context("decode operator_start")?;
-    let (master, operator_pubkey) = local_operator()?;
-    let init = build_signed_init_graph(start.instance_id, graph_id, &master.master_keypair())?;
-    let mut plan = GraphPlan::default();
-    plan.send(
-        planned(
+    let OperatorStart { instance_id, operator_pubkey } =
+        bincode::deserialize(params).context("decode operator_start")?;
+    let (operator_master_key, local_operator_pubkey) = local_operator()?;
+    if operator_pubkey != local_operator_pubkey.to_string()
+        || !pending_graph_belongs_to_operator(
+            &deps.local_db,
+            instance_id,
             graph_id,
-            PHASE_SETUP,
-            Actor::Verifier,
-            GOATMessageContent::InitGraph(init),
-            &[],
-            None,
+            &local_operator_pubkey,
         )
-        .await?,
-    );
-    plan.state = GraphStateUpdate {
-        instance_id: Some(start.instance_id),
-        operator_pubkey: Some(operator_pubkey.to_string()),
-        ..Default::default()
-    };
-    Step::done(plan)
-}
-
-async fn ingest_verifier_ready(deps: &JobDeps, graph_id: Uuid, params: &[u8]) -> Result<Step> {
-    let (inbound, message) = decode_inbound(params).await?;
-    let GOATMessageContent::VerifierReady(verifier_ready) = message.content else {
-        return invalid("not a VerifierReady message");
-    };
-    let verifier_peer = author_peer(&inbound)?;
-    let verifier_peer_id = verifier_peer.to_bytes();
-    // Without the key holder's signature for this peer, a registered verifier
-    // could claim another verifier's key first, and the real holder would be
-    // refused as "bound to another peer".
-    if !verify_verifier_ready_signature(&verifier_ready, &verifier_peer_id) {
-        return Step::ignore(format!(
-            "VerifierReady from {verifier_peer} is not signed by verifier key {} for that peer",
-            verifier_ready.verifier_pubkey
-        ));
-    }
-    let VerifierReady { instance_id, graph_id: message_graph_id, verifier_pubkey, signature: _ } =
-        verifier_ready;
-    if message_graph_id != graph_id || instance_id != inbound.instance_id {
-        return invalid("VerifierReady identity mismatch");
-    }
-    let (_, local_operator_pubkey) = local_operator()?;
-    if !pending_graph_belongs_to_operator(
-        &deps.local_db,
-        instance_id,
-        graph_id,
-        &local_operator_pubkey,
-    )
-    .await?
+        .await?
     {
         return Step::ignore("no local pending graph session");
     }
-    if !crate::p2p_admission::peer_registry().is_verifier(&verifier_peer)
-        && !deps.goat_client.committee_mana_is_verifier(&verifier_peer_id).await.with_context(
-            || {
-                format!(
-                    "validate VerifierReady sender {verifier_peer} against the verifier registry"
-                )
-            },
-        )?
-    {
-        return Step::ignore(format!("sender {verifier_peer} is not a registered verifier"));
-    }
-
-    if verifier_pubkey.inner.x_only_public_key().0
-        == local_operator_pubkey.inner.x_only_public_key().0
-    {
-        return invalid("operator cannot verify its own graph");
-    }
-    if !deps
-        .local_db
-        .acquire()
-        .await?
-        .bind_stark_peer(
-            graph_id,
-            instance_id,
-            &verifier_pubkey.to_string(),
-            &verifier_peer.to_string(),
-        )
-        .await?
-    {
-        return Step::ignore("verifier slot already assigned");
-    }
-    let mut plan = GraphPlan::default();
-    plan.state.instance_id = Some(instance_id);
-    plan.then(JOB_BUILD_GRAPH, Vec::new(), None);
-    Step::done(plan)
-}
-
-async fn pending_session(deps: &JobDeps, graph_id: Uuid) -> Result<Option<Uuid>> {
-    Ok(deps
-        .local_db
-        .acquire()
-        .await?
-        .find_pending_graph_init_by_graph_id(&graph_id)
-        .await?
-        .map(|pending| pending.instance_id))
-}
-
-async fn build_graph(deps: &JobDeps, graph_id: Uuid, _params: &[u8]) -> Result<Step> {
-    let Some(instance_id) = pending_session(deps, graph_id).await? else {
-        return Step::ignore("no pending graph session");
-    };
-    let (operator_master_key, local_operator_pubkey) = local_operator()?;
-    let (key, peer) = deps
-        .local_db
-        .acquire()
-        .await?
-        .stark_peer(graph_id, instance_id)
-        .await?
-        .context("missing registered verifier")?;
-    let verifier_pubkey = PublicKey::from_str(&key)?;
-    let selected_verifier_peer_ids = vec![peer];
 
     // Reuse an existing graph for this id and resume CreateGraph delivery.
     let (graph, already_finalized) = match get_graph(&deps.local_db, instance_id, graph_id).await? {
@@ -460,20 +340,17 @@ async fn build_graph(deps: &JobDeps, graph_id: Uuid, _params: &[u8]) -> Result<S
                     crate::env::get_network(),
                     graph_id,
                     local_operator_pubkey,
-                    &[verifier_pubkey],
                     rt.circuit.id(),
                 )?;
                 rt.store.generate(&setup, &rt.circuit, &master)
             })
             .await??;
-            let bitvm_gc_circuit_datas =
-                vec![bitvm_lib::types::BitvmGcCircuitData { verifier_pubkey, manifest }];
             let graph_params = build_graph_params(
                 &deps.local_db,
                 &deps.goat_client,
                 instance_params,
                 prekickoff_params,
-                bitvm_gc_circuit_datas,
+                manifest,
                 graph_nonce,
                 graph_id,
             )
@@ -491,8 +368,7 @@ async fn build_graph(deps: &JobDeps, graph_id: Uuid, _params: &[u8]) -> Result<S
 
     let mut plan = GraphPlan::default();
     if !already_finalized {
-        let mut ack_peers = selected_verifier_peer_ids;
-        ack_peers.extend(committee_ack_peers(deps, instance_id).await?);
+        let ack_peers = committee_ack_peers(deps, instance_id).await?;
         plan.send(
             planned(
                 graph_id,
@@ -510,7 +386,6 @@ async fn build_graph(deps: &JobDeps, graph_id: Uuid, _params: &[u8]) -> Result<S
             .await?,
         );
     }
-    plan.close_rows.push(outbox_id(graph_id, "InitGraph", None));
     plan.delete_pending_session = true;
     plan.wake_refs.push(slot_ref(&local_operator_pubkey.to_string(), graph_nonce));
     plan.state = GraphStateUpdate {
@@ -806,8 +681,7 @@ async fn finalize_graph(deps: &JobDeps, graph_id: Uuid, _params: &[u8]) -> Resul
     let operator_pubkey = graph.parameters.operator_pubkey.to_string();
     try_refresh_graph(deps, instance_id, graph_id, &graph).await;
 
-    let mut ack_peers = committee_ack_peers(deps, instance_id).await?;
-    ack_peers.extend(selected_verifier_peers(deps, instance_id, graph_id).await?);
+    let ack_peers = committee_ack_peers(deps, instance_id).await?;
     let mut plan = GraphPlan::default();
     plan.send(
         planned(
@@ -838,23 +712,6 @@ async fn finalize_graph(deps: &JobDeps, graph_id: Uuid, _params: &[u8]) -> Resul
     Step::done(plan)
 }
 
-/// Return the verifier peer bound to the graph during setup.
-async fn selected_verifier_peers(
-    deps: &JobDeps,
-    instance_id: Uuid,
-    graph_id: Uuid,
-) -> Result<Vec<String>> {
-    Ok(deps
-        .local_db
-        .acquire()
-        .await?
-        .stark_peer(graph_id, instance_id)
-        .await?
-        .into_iter()
-        .map(|(_, peer)| peer)
-        .collect())
-}
-
 /// The instance of a stored graph row, if any.
 async fn graph_instance(deps: &JobDeps, graph_id: Uuid) -> Result<Option<Uuid>> {
     Ok(deps.local_db.acquire().await?.find_graph(&graph_id).await?.map(|row| row.instance_id))
@@ -881,194 +738,6 @@ async fn try_refresh_graph(
     {
         warn!(event = "graph_refresh", graph_id = %graph_id, error = %error, "graph refresh failed");
     }
-}
-
-// ----------------------------------------------------------------- verifier
-
-async fn verifier_setup(deps: &JobDeps, graph_id: Uuid, params: &[u8]) -> Result<Step> {
-    let (inbound, message) = decode_inbound(params).await?;
-    let GOATMessageContent::InitGraph(init) = message.content else {
-        return invalid("not an InitGraph message");
-    };
-    let instance_id = init.instance_id;
-    if init.graph_id != graph_id || instance_id != inbound.instance_id {
-        return invalid("InitGraph identity mismatch");
-    }
-    let from_peer = author_peer(&inbound)?;
-    if init.operator_peer_id != from_peer.to_bytes() {
-        return Step::ignore("signed operator peer id differs from the P2P source");
-    }
-    if !verify_init_graph_signature(&init) {
-        return invalid("invalid operator signature on InitGraph");
-    }
-    // The instance can fail or reach T0 while this message waits (or while a
-    // restart re-claims the job): the operator can no longer finish the graph,
-    // so the setup would only cost CPU and be ignored.
-    if let Some(reason) = gate_closed(deps, instance_id).await? {
-        return Step::ignore(format!("verifier setup skipped: {reason}"));
-    }
-    if !matches!(
-        operator_stake_status(&deps.goat_client, &init.operator_pubkey)
-            .await
-            .context("InitGraph operator stake lookup")?,
-        OperatorStakeStatus::Staked
-    ) {
-        return Step::ignore("operator does not meet stake requirements");
-    }
-    let verifier_master_key = VerifierMasterKey::new(get_bitvm_key()?);
-    let verifier_pubkey: PublicKey = verifier_master_key.master_keypair().public_key().into();
-    if init.operator_pubkey.inner.x_only_public_key().0
-        == verifier_pubkey.inner.x_only_public_key().0
-    {
-        return invalid("operator cannot be verifier");
-    }
-    if !deps
-        .local_db
-        .acquire()
-        .await?
-        .bind_stark_peer(
-            graph_id,
-            instance_id,
-            &init.operator_pubkey.to_string(),
-            &from_peer.to_string(),
-        )
-        .await?
-    {
-        return Step::ignore("graph already bound to another operator");
-    }
-    let local_peer_id = PeerId::from_str(&get_peer_id())
-        .context("decode local verifier peer id for VerifierReady")?
-        .to_bytes();
-    let verifier_ready = sign_verifier_ready(
-        instance_id,
-        graph_id,
-        &verifier_master_key.master_keypair(),
-        &local_peer_id,
-    );
-    let operator_peer = from_peer.to_string();
-    let mut plan = GraphPlan::default();
-    plan.send(
-        planned(
-            graph_id,
-            PHASE_SETUP,
-            Actor::Operator,
-            GOATMessageContent::VerifierReady(verifier_ready),
-            std::slice::from_ref(&operator_peer),
-            None,
-        )
-        .await?,
-    );
-    plan.state = GraphStateUpdate {
-        instance_id: Some(instance_id),
-        operator_pubkey: Some(init.operator_pubkey.to_string()),
-        ..Default::default()
-    };
-    Step::done(plan)
-}
-
-fn check_graph_setup_operator(
-    setup_operator_pubkey: &PublicKey,
-    setup_operator_peer_id: &[u8],
-    graph_operator_pubkey: &PublicKey,
-    author: &PeerId,
-) -> std::result::Result<(), &'static str> {
-    if setup_operator_pubkey != graph_operator_pubkey {
-        return Err("graph operator is not the operator that initiated this verifier setup");
-    }
-    if setup_operator_peer_id != author.to_bytes() {
-        return Err("CreateGraph sender is not the operator that initiated this verifier setup");
-    }
-    Ok(())
-}
-
-async fn verifier_validate_graph(deps: &JobDeps, graph_id: Uuid, params: &[u8]) -> Result<Step> {
-    let (inbound, message) = decode_inbound(params).await?;
-    let GOATMessageContent::CreateGraph(CreateGraph {
-        instance_id,
-        graph_id: message_graph_id,
-        graph_nonce,
-        graph,
-    }) = message.content
-    else {
-        return invalid("not a CreateGraph message");
-    };
-    if message_graph_id != graph_id || instance_id != inbound.instance_id {
-        return invalid("CreateGraph identity mismatch");
-    }
-    if !message_identity_matches(
-        "CreateGraph",
-        instance_id,
-        graph_id,
-        graph_nonce,
-        graph.parameters.instance_parameters.instance_id,
-        graph.parameters.graph_id,
-        graph.parameters.graph_nonce,
-    ) {
-        return invalid("CreateGraph envelope and graph parameters name different graphs");
-    }
-    crate::utils::validate_graph_preflight(&graph.parameters)?;
-    let verifier_master_key = VerifierMasterKey::new(get_bitvm_key()?);
-    let local_verifier_pubkey: PublicKey = verifier_master_key.master_keypair().public_key().into();
-    let Some(verifier_index) =
-        find_verifier_index_by_pubkey(&graph.parameters.gc_data, &local_verifier_pubkey)?
-    else {
-        return Step::ignore("local verifier is not in this graph");
-    };
-    let Some((key, peer)) =
-        deps.local_db.acquire().await?.stark_peer(graph_id, instance_id).await?
-    else {
-        return Step::ignore("missing operator binding");
-    };
-    if let Err(reason) = check_graph_setup_operator(
-        &PublicKey::from_str(&key)?,
-        &PeerId::from_str(&peer)?.to_bytes(),
-        &graph.parameters.operator_pubkey,
-        &author_peer(&inbound)?,
-    ) {
-        return Step::ignore(reason);
-    }
-    crate::utils::validate_graph_instance_parameters(
-        &deps.btc_client,
-        &deps.goat_client,
-        &graph.parameters.instance_parameters,
-    )
-    .await?;
-    StarkRuntime::get()?.check_async(graph.parameters.clone()).await?;
-    let full_graph = BitvmGcGraph::from_simplified(&graph)
-        .map_err(|error| SpecialError::InvalidGraph(format!("invalid graph structure: {error}")))?;
-    verify_graph_operator_pre_signatures(&full_graph).map_err(|error| {
-        SpecialError::InvalidGraph(format!("invalid operator pre-signatures: {error}"))
-    })?;
-    let canonical_graph_params_hash = graph.canonical_graph_params_hash()?;
-    let signature = sign_verifier_graph_params(verifier_master_key.master_keypair(), &graph)?;
-    deps.metrics_state.record_graph_validation(true);
-    let mut plan = GraphPlan::default();
-    plan.send(
-        planned(
-            graph_id,
-            PHASE_ENDORSE,
-            Actor::Committee,
-            GOATMessageContent::VerifierGraphParamsEndorsement(VerifierGraphParamsEndorsement {
-                instance_id,
-                graph_id,
-                verifier_pubkey: local_verifier_pubkey,
-                verifier_index,
-                canonical_graph_params_hash,
-                signature,
-            }),
-            &[],
-            None,
-        )
-        .await?,
-    );
-    plan.close_rows.push(outbox_id(graph_id, "VerifierReady", None));
-    plan.state = GraphStateUpdate {
-        instance_id: Some(instance_id),
-        operator_pubkey: Some(graph.parameters.operator_pubkey.to_string()),
-        graph_nonce: Some(graph_nonce),
-        ..Default::default()
-    };
-    Step::done(plan)
 }
 
 // ---------------------------------------------------------------- committee
@@ -1106,18 +775,12 @@ async fn committee_ingest_graph(deps: &JobDeps, graph_id: Uuid, params: &[u8]) -
     if let Some(reason) = gate_closed(deps, instance_id).await? {
         return Step::ignore(format!("signing gate closed: {reason}"));
     }
-    // Structure, policy, prekickoff continuity, instance parameters against
-    // both chains, watchtower set and operator stake; verifier endorsements
-    // may arrive later.
+    // The committee validates the public artifacts before starting its signing round.
     let validation =
-        validate_init_graph_base(&deps.local_db, &deps.btc_client, &deps.goat_client, &graph).await;
+        validate_init_graph(&deps.local_db, &deps.btc_client, &deps.goat_client, &graph).await;
     deps.metrics_state.record_graph_validation(validation.is_ok());
     validation?;
     store_operator_presigned_graph(&deps.local_db, &graph).await?;
-    let verifier_count = graph.parameters.gc_data.len();
-    let endorsements =
-        get_verifier_graph_params_endorsements_for_graph(&deps.local_db, instance_id, graph_id)
-            .await?;
     let mut plan = GraphPlan {
         state: GraphStateUpdate {
             instance_id: Some(instance_id),
@@ -1128,79 +791,11 @@ async fn committee_ingest_graph(deps: &JobDeps, graph_id: Uuid, params: &[u8]) -
         ..Default::default()
     };
     plan.wake_refs.push(slot_ref(&graph.parameters.operator_pubkey.to_string(), graph_nonce));
-    if endorsements.len() >= verifier_count {
-        plan.then(JOB_COMMITTEE_NONCES, Vec::new(), None);
-    }
+    plan.then(JOB_COMMITTEE_NONCES, Vec::new(), None);
     Step::done(plan)
 }
 
-async fn ingest_verifier_endorsement(
-    deps: &JobDeps,
-    graph_id: Uuid,
-    params: &[u8],
-) -> Result<Step> {
-    let (inbound, message) = decode_inbound(params).await?;
-    let GOATMessageContent::VerifierGraphParamsEndorsement(VerifierGraphParamsEndorsement {
-        instance_id,
-        graph_id: message_graph_id,
-        verifier_pubkey,
-        verifier_index,
-        canonical_graph_params_hash,
-        signature,
-    }) = message.content
-    else {
-        return invalid("not a VerifierGraphParamsEndorsement message");
-    };
-    if message_graph_id != graph_id || instance_id != inbound.instance_id {
-        return invalid("VerifierGraphParamsEndorsement identity mismatch");
-    }
-    if local_member(deps, instance_id).await?.is_none() {
-        return Step::ignore("not in this instance's committee");
-    }
-    let verifier_peer = author_peer(&inbound)?;
-    if !crate::p2p_admission::peer_registry().is_verifier(&verifier_peer)
-        && !deps.goat_client.committee_mana_is_verifier(&verifier_peer.to_bytes()).await?
-    {
-        return Step::ignore(format!("sender {verifier_peer} is not a registered verifier"));
-    }
-    let Some(graph) = get_graph(&deps.local_db, instance_id, graph_id).await? else {
-        return Step::retry("graph definition not stored yet", 30);
-    };
-    if canonical_graph_params_hash != graph.canonical_graph_params_hash()? {
-        return invalid(format!("canonical graph params hash mismatch from {verifier_pubkey}"));
-    }
-    if verifier_index >= graph.parameters.gc_data.len() {
-        return invalid(format!("verifier index {verifier_index} out of range"));
-    }
-    if graph.parameters.gc_data[verifier_index].verifier_pubkey != verifier_pubkey {
-        return invalid(format!("verifier pubkey does not own slot {verifier_index}"));
-    }
-    if !verify_verifier_graph_params_endorsement(&verifier_pubkey, &graph, &signature)? {
-        return invalid(format!("invalid verifier endorsement signature from {verifier_pubkey}"));
-    }
-    store_verifier_graph_params_endorsement(
-        &deps.local_db,
-        instance_id,
-        graph_id,
-        verifier_pubkey,
-        verifier_index,
-        &verifier_peer.to_string(),
-        signature,
-    )
-    .await?;
-    let endorsements =
-        get_verifier_graph_params_endorsements_for_graph(&deps.local_db, instance_id, graph_id)
-            .await?;
-    let mut plan = GraphPlan::default();
-    plan.state.instance_id = Some(instance_id);
-    if endorsements.len() >= graph.parameters.gc_data.len() {
-        plan.then(JOB_COMMITTEE_NONCES, Vec::new(), None);
-    }
-    Step::done(plan)
-}
-
-/// Start the committee's signing round for a validated, fully endorsed graph:
-/// the deterministic nonces, stored before they are sent.
+/// Store the committee nonces before sending them for a validated graph.
 async fn committee_nonces(deps: &JobDeps, graph_id: Uuid, _params: &[u8]) -> Result<Step> {
     let Some(instance_id) = graph_instance(deps, graph_id).await? else {
         return Step::ignore("graph not stored locally");
@@ -1208,29 +803,13 @@ async fn committee_nonces(deps: &JobDeps, graph_id: Uuid, _params: &[u8]) -> Res
     let Some(graph) = get_graph(&deps.local_db, instance_id, graph_id).await? else {
         return Step::ignore("graph definition missing");
     };
-    let verifier_endorsements =
-        get_verifier_graph_params_endorsements_for_graph(&deps.local_db, instance_id, graph_id)
-            .await?;
-    if verifier_endorsements.len() < graph.parameters.gc_data.len() {
-        return Step::ignore(format!(
-            "waiting for verifier graph params endorsements ({}/{})",
-            verifier_endorsements.len(),
-            graph.parameters.gc_data.len()
-        ));
-    }
     // Checked first: validation retries a lagging Bitcoin backend without limit,
     // and the gate ends those retries at T0 or when the instance fails.
     if let Some(reason) = gate_closed(deps, instance_id).await? {
         return Step::ignore(format!("signing gate closed: {reason}"));
     }
-    let validation = validate_init_graph(
-        &deps.local_db,
-        &deps.btc_client,
-        &deps.goat_client,
-        &graph,
-        &verifier_endorsements,
-    )
-    .await;
+    let validation =
+        validate_init_graph(&deps.local_db, &deps.btc_client, &deps.goat_client, &graph).await;
     deps.metrics_state.record_graph_validation(validation.is_ok());
     validation?;
     let Some(instance_keypair) = local_member(deps, instance_id).await? else {
@@ -1526,19 +1105,6 @@ async fn committee_presign(deps: &JobDeps, graph_id: Uuid, _params: &[u8]) -> Re
     {
         Some(stored) => stored,
         None => {
-            // Recheck the persisted bindings at the actual signing boundary.
-            let verifier_endorsements = get_verifier_graph_params_endorsements_for_graph(
-                &deps.local_db,
-                instance_id,
-                graph_id,
-            )
-            .await?;
-            validate_verifier_graph_params_endorsements(
-                &deps.goat_client,
-                &graph,
-                &verifier_endorsements,
-            )
-            .await?;
             if let Some(reason) = gate_closed(deps, instance_id).await? {
                 return Step::ignore(format!("signing gate closed: {reason}"));
             }
@@ -1842,30 +1408,5 @@ async fn fetch_graph(deps: &JobDeps, graph_id: Uuid, params: &[u8], attempts: i6
         }
         Ok(None) => give_up(format!("no peer served {lookup:?}")),
         Err(error) => give_up(format!("{error:#}")),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use bitcoin::secp256k1::{Keypair, SECP256K1};
-
-    fn pubkey(seed: u8) -> PublicKey {
-        Keypair::from_seckey_slice(SECP256K1, &[seed; 32]).unwrap().public_key().into()
-    }
-
-    #[test]
-    fn a_verifier_endorses_only_the_operator_that_ran_its_setup() {
-        let (operator, operator_peer) = (pubkey(1), PeerId::random());
-        let setup_peer = operator_peer.to_bytes();
-        let check = |graph_operator: &PublicKey, author: &PeerId| {
-            check_graph_setup_operator(&operator, &setup_peer, graph_operator, author)
-        };
-        assert!(check(&operator, &operator_peer).is_ok());
-        // Another operator's graph for this verifier slot, even sent from
-        // the setup operator's peer.
-        assert!(check(&pubkey(2), &operator_peer).is_err());
-        // The setup operator's graph relayed by another peer.
-        assert!(check(&operator, &PeerId::random()).is_err());
     }
 }

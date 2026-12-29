@@ -121,7 +121,6 @@ pub fn inbound_event(
         GOATMessageContent::GraphFinalize(message) => {
             (Some(message.graph_nonce), Some(message.graph.parameters.operator_pubkey.to_string()))
         }
-        GOATMessageContent::InitGraph(message) => (None, Some(message.operator_pubkey.to_string())),
         _ => (None, None),
     };
     let inbound = InboundMessage {

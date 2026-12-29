@@ -13,10 +13,9 @@ use crate::aggregates::graph_pegout::{
     EVENT_CHAIN_SCAN, EVENT_GOAT_STATUS, EVENT_WITHDRAW_CANCEL, EVENT_WITHDRAW_INIT, PEGOUT_JOBS,
     PHASE_KICKOFF, PHASE_SETTLEMENT, pegout_job_pool,
 };
-use crate::aggregates::instance::{graph_endorsed_event, instance_ref};
+use crate::aggregates::instance::graph_endorsed_event;
 use crate::aggregates::jobs::Plan;
 use crate::engine_bridge::record_event_in;
-use crate::messages::{GOATMessage, GOATMessageContent, verify_init_graph_signature};
 use crate::metrics_service::node_metrics_state;
 use crate::middleware::get_topic_name;
 use crate::utils::stored_definition_committee_pre_signed;
@@ -28,12 +27,11 @@ use engine::{
     EngineOutboxCloseTarget, EventSource, JOB_RESULT_KIND, JobPool, JobResultEvent,
     JobResultOutcome, JobSpec, NewEvent, OutboxMessage, WaitingFor,
 };
-use libp2p::PeerId;
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 use std::sync::Arc;
 use store::localdb::GraphQuery;
-use store::{EngineJobState, GraphStatus, GraphStatusSource, InstanceBridgeInStatus};
+use store::{EngineJobState, GraphStatus, GraphStatusSource};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
@@ -46,8 +44,7 @@ pub const EVENT_GRAPH_PULL: &str = "graph_pull";
 pub const EVENT_GRAPH_PULLED: &str = "graph_pulled";
 /// The operator's setup was still unfinished at the instance's abandon height.
 pub const EVENT_SETUP_ABANDONED: &str = "setup_abandoned";
-/// The operator's setup collected its proofs: build the definition once no
-/// other build of the operator is in flight.
+/// Build the graph once no other build by this operator is in flight.
 pub const EVENT_BUILD_READY: &str = "build_ready";
 
 pub const PHASE_SETUP: &str = "Setup";
@@ -59,19 +56,12 @@ pub const PHASE_POST: &str = "Post";
 pub const PHASE_AWAIT_WITHDRAW: &str = "AwaitWithdraw";
 pub const PHASE_CLOSED: &str = "Closed";
 pub const PHASE_OBSOLETED: &str = "Obsoleted";
-/// Outbox phase of the verifier's endorsement (closes on CommitteePresigned).
-pub const PHASE_ENDORSE: &str = "Endorse";
 /// Job phase of the setup and signing jobs (everything before the relayer's
 /// post); peg-out jobs run in the Kickoff and Settlement phases.
 pub const JOB_PHASE: &str = "graph";
 
-pub const JOB_OPERATOR_INIT: &str = "operator_init_graph";
-pub const JOB_VERIFIER_SETUP: &str = "verifier_setup";
-pub const JOB_INGEST_VERIFIER_READY: &str = "ingest_verifier_ready";
 pub const JOB_BUILD_GRAPH: &str = "build_graph";
-pub const JOB_VERIFIER_VALIDATE_GRAPH: &str = "verifier_validate_graph";
 pub const JOB_COMMITTEE_INGEST_GRAPH: &str = "committee_ingest_graph";
-pub const JOB_INGEST_VERIFIER_ENDORSEMENT: &str = "ingest_verifier_endorsement";
 pub const JOB_COMMITTEE_NONCES: &str = "committee_nonces";
 pub const JOB_INGEST_NONCES: &str = "ingest_nonces";
 pub const JOB_COMMITTEE_VOTE: &str = "committee_vote";
@@ -86,13 +76,8 @@ pub const JOB_POST_GRAPH_DATA: &str = "post_graph_data";
 pub const JOB_FETCH_GRAPH: &str = "fetch_graph";
 
 pub const ALL_JOBS: &[&str] = &[
-    JOB_OPERATOR_INIT,
-    JOB_VERIFIER_SETUP,
-    JOB_INGEST_VERIFIER_READY,
     JOB_BUILD_GRAPH,
-    JOB_VERIFIER_VALIDATE_GRAPH,
     JOB_COMMITTEE_INGEST_GRAPH,
-    JOB_INGEST_VERIFIER_ENDORSEMENT,
     JOB_COMMITTEE_NONCES,
     JOB_INGEST_NONCES,
     JOB_COMMITTEE_VOTE,
@@ -113,9 +98,7 @@ pub fn job_pool(action: &str) -> JobPool {
         return pegout_job_pool(action);
     }
     match action {
-        JOB_VERIFIER_SETUP
-        | JOB_BUILD_GRAPH
-        | JOB_VERIFIER_VALIDATE_GRAPH
+        JOB_BUILD_GRAPH
         | JOB_COMMITTEE_INGEST_GRAPH
         | JOB_COMMITTEE_PRESIGN
         | JOB_INGEST_PRESIGN
@@ -135,8 +118,7 @@ pub fn slot_ref(operator_pubkey: &str, graph_nonce: u64) -> String {
     format!("slot:{operator_pubkey}:{graph_nonce}")
 }
 
-/// Outbox row id of a message kind of this graph (per recipient for the
-/// operator's `CutCircuits`).
+/// Stable outbox row for a graph message and optional qualifier.
 pub fn outbox_id(graph_id: Uuid, kind: &str, qualifier: Option<&str>) -> String {
     match qualifier {
         Some(qualifier) => format!("graph:{graph_id}:{kind}:{qualifier}"),
@@ -185,7 +167,6 @@ pub struct GraphStateUpdate {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GraphPlan {
     pub messages: Vec<PlannedMessage>,
-    pub close_rows: Vec<String>,
     pub next: Vec<NextJob>,
     pub state: GraphStateUpdate,
     pub delete_pending_session: bool,
@@ -240,17 +221,6 @@ pub struct GraphState {
     /// The setup was given up at the abandon height.
     #[serde(default)]
     pub abandoned: bool,
-    /// Verifier: the authenticated InitGraph identity admitted to setup.
-    #[serde(default)]
-    pub setup_admission: Option<SetupAdmission>,
-}
-
-/// Set once, from an authenticated InitGraph; `state.instance_id` is not
-/// enough since any message may set it before authentication.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SetupAdmission {
-    pub instance_id: Uuid,
-    pub operator: String,
 }
 
 impl GraphState {
@@ -279,13 +249,9 @@ impl GraphState {
 /// Message kinds the aggregate takes from the network, and which job ingests
 /// them for which role.
 pub fn route_action(kind: &str, actor: &Actor) -> Option<&'static str> {
-    use Actor::{Committee, Operator, Verifier};
+    use Actor::{Committee, Operator};
     Some(match (kind, actor) {
-        ("InitGraph", Verifier) => JOB_VERIFIER_SETUP,
-        ("VerifierReady", Operator) => JOB_INGEST_VERIFIER_READY,
-        ("CreateGraph", Verifier) => JOB_VERIFIER_VALIDATE_GRAPH,
         ("CreateGraph", Committee) => JOB_COMMITTEE_INGEST_GRAPH,
-        ("VerifierGraphParamsEndorsement", Committee) => JOB_INGEST_VERIFIER_ENDORSEMENT,
         ("NonceGeneration", Committee | Operator) => JOB_INGEST_NONCES,
         ("AggNonceConsensus", Committee) => JOB_INGEST_VOTE,
         ("CommitteePresign", Committee | Operator) => JOB_INGEST_PRESIGN,
@@ -302,7 +268,7 @@ pub fn engine_handles(kind: &str, actor: &Actor) -> bool {
 
 /// Heavy messages are ACKed once durably recorded.
 pub fn ack_required(kind: &str) -> bool {
-    matches!(kind, "VerifierReady" | "CreateGraph" | "GraphFinalize")
+    matches!(kind, "CreateGraph" | "GraphFinalize")
 }
 
 pub fn operator_start_event(
@@ -525,102 +491,6 @@ impl GraphAggregate {
         Ok(ApplyOutcome::Waiting(waiting))
     }
 
-    /// Admits an InitGraph to the CPU-heavy verifier setup only for an
-    /// authenticated operator, on an instance that is ready for graphs, and
-    /// once per (instance, operator). Returns the outcome when not admitted.
-    async fn admit_verifier_setup(
-        &self,
-        ctx: &mut ApplyContext<'_>,
-        graph_id: Uuid,
-        state: &mut GraphState,
-        inbound: &InboundMessage,
-        created_at: i64,
-    ) -> anyhow::Result<Option<ApplyOutcome>> {
-        let init = match GOATMessage::deserialize_message(&inbound.message).await {
-            Ok(GOATMessage { content: GOATMessageContent::InitGraph(init), .. }) => init,
-            Ok(_) => return Ok(Some(ApplyOutcome::Rejected("not an InitGraph message".into()))),
-            Err(error) => {
-                return Ok(Some(ApplyOutcome::Rejected(format!("malformed InitGraph: {error}"))));
-            }
-        };
-        if init.graph_id != graph_id || init.instance_id != inbound.instance_id {
-            return Ok(Some(ApplyOutcome::Rejected("InitGraph identity mismatch".into())));
-        }
-        if PeerId::from_str(&inbound.author).ok().map(|peer| peer.to_bytes())
-            != Some(init.operator_peer_id.clone())
-        {
-            debug!(event = "graph_apply", graph_id = %graph_id, "signed operator peer id differs from the P2P source; InitGraph ignored");
-            return Ok(Some(ApplyOutcome::Applied));
-        }
-        if !verify_init_graph_signature(&init) {
-            return Ok(Some(ApplyOutcome::Rejected(
-                "invalid operator signature on InitGraph".into(),
-            )));
-        }
-        let admission = SetupAdmission {
-            instance_id: init.instance_id,
-            operator: init.operator_pubkey.to_string(),
-        };
-        if let Some(admitted) = &state.setup_admission {
-            if *admitted == admission {
-                return Ok(None);
-            }
-            return Ok(Some(ApplyOutcome::Rejected(
-                "InitGraph differs from the one admitted to setup".into(),
-            )));
-        }
-
-        use InstanceBridgeInStatus::*;
-        let instance_status = ctx
-            .storage
-            .find_instance(&init.instance_id)
-            .await?
-            .and_then(|instance| InstanceBridgeInStatus::from_str(&instance.status).ok());
-        match instance_status {
-            Some(UserBroadcastPeginPrepare | Presigned) => {}
-            Some(status)
-                if status.is_failed()
-                    || matches!(status, RelayerL1Broadcasted | RelayerL2Minted) =>
-            {
-                debug!(event = "graph_apply", graph_id = %graph_id, %status, "instance no longer takes graphs; InitGraph ignored");
-                return Ok(Some(ApplyOutcome::Applied));
-            }
-            // Unknown here yet, or before Peg-In-Prepare: wait for the instance.
-            _ => {
-                let waited = ctx.now - created_at;
-                if waited > PARKED_MESSAGE_TTL_SECS {
-                    return Ok(Some(ApplyOutcome::Rejected(format!(
-                        "waited {waited}s for instance {} to take graphs; giving up",
-                        init.instance_id
-                    ))));
-                }
-                return Ok(Some(ApplyOutcome::Waiting(WaitingFor::on_ref(
-                    instance_ref(init.instance_id).wake_ref(),
-                    "instance not ready for graphs",
-                ))));
-            }
-        }
-
-        // An operator builds one graph per instance; another graph id from the
-        // same operator would only spend this node's setup slot again.
-        let admitted = ctx
-            .storage
-            .find_engine_aggregate_ids_by_state(
-                GRAPH_KIND,
-                &[
-                    ("setup_admission.instance_id", &admission.instance_id.to_string()),
-                    ("setup_admission.operator", &admission.operator),
-                ],
-            )
-            .await?;
-        if let Some(other) = admitted.iter().find(|id| **id != graph_id.to_string()) {
-            debug!(event = "graph_apply", graph_id = %graph_id, other = %other, "operator already has a graph in setup for this instance; InitGraph ignored");
-            return Ok(Some(ApplyOutcome::Applied));
-        }
-        state.setup_admission = Some(admission);
-        Ok(None)
-    }
-
     fn enqueue_setup_job(&self, ctx: &mut ApplyContext<'_>, action: &str, payload: &[u8]) {
         ctx.effects.enqueue_job(JobSpec::new(
             &ctx.aggregate,
@@ -677,25 +547,6 @@ impl GraphAggregate {
             state.graph_nonce = inbound.graph_nonce;
         }
         match kind {
-            "InitGraph" => {
-                if status.is_some() {
-                    return Ok(ApplyOutcome::Applied);
-                }
-                if self.actor == Actor::Verifier
-                    && let Some(outcome) = self
-                        .admit_verifier_setup(ctx, graph_id, state, &inbound, created_at)
-                        .await?
-                {
-                    return Ok(outcome);
-                }
-            }
-            "VerifierReady" => {
-                let pending = ctx.storage.find_pending_graph_init_by_graph_id(&graph_id).await?;
-                if pending.is_none_or(|pending| pending.instance_id != inbound.instance_id) {
-                    debug!(event = "graph_apply", graph_id = %graph_id, kind, "no pending setup session; message ignored");
-                    return Ok(ApplyOutcome::Applied);
-                }
-            }
             "CreateGraph" => {
                 if self.actor == Actor::Committee
                     && let (Some(operator_pubkey), Some(graph_nonce)) =
@@ -738,11 +589,7 @@ impl GraphAggregate {
                     }
                 }
             }
-            "VerifierGraphParamsEndorsement"
-            | "NonceGeneration"
-            | "AggNonceConsensus"
-            | "CommitteePresign"
-            | "EndorseGraph" => {
+            "NonceGeneration" | "AggNonceConsensus" | "CommitteePresign" | "EndorseGraph" => {
                 if status.is_none() {
                     if self.actor == Actor::Operator {
                         debug!(event = "graph_apply", graph_id = %graph_id, kind, "not a local graph; message ignored");
@@ -863,15 +710,7 @@ impl GraphAggregate {
                 ack_set: message.ack_set,
             });
         }
-        for row in plan.close_rows {
-            ctx.effects.close_outbox(EngineOutboxCloseTarget::Row(row), "superseded");
-        }
         for NextJob { action, params, delay_secs } in plan.next {
-            if action == JOB_BUILD_GRAPH {
-                // Builds of one operator run one at a time.
-                record_event_in(ctx.storage, build_ready_event(graph_id)).await?;
-                continue;
-            }
             let phase = if action == JOB_POST_GRAPH_DATA {
                 PHASE_POST
             } else if PEGOUT_JOBS.contains(&action.as_str()) {
@@ -902,13 +741,14 @@ impl GraphAggregate {
         Ok(())
     }
 
-    /// Start building after proof collection unless this operator has another build
+    /// Start building unless this operator has another build
     /// in flight. Wait for that build's slot or session release to avoid slot reuse.
     async fn apply_build_ready(
         &self,
         ctx: &mut ApplyContext<'_>,
         graph_id: Uuid,
         row: Option<&store::Graph>,
+        state: &GraphState,
     ) -> anyhow::Result<ApplyOutcome> {
         if row.is_some() {
             return Ok(ApplyOutcome::Applied);
@@ -918,6 +758,13 @@ impl GraphAggregate {
             debug!(event = "graph_apply", graph_id = %graph_id, "no pending setup session; build dropped");
             return Ok(ApplyOutcome::Applied);
         };
+        if state.instance_id != Some(session.instance_id)
+            || state.operator_pubkey.as_deref() != Some(session.operator_pubkey.as_str())
+        {
+            return Ok(ApplyOutcome::Rejected(
+                "pending graph does not match operator start".into(),
+            ));
+        }
         if instance_failed(ctx, session.instance_id).await? {
             return Ok(ApplyOutcome::Applied);
         }
@@ -929,7 +776,11 @@ impl GraphAggregate {
                 format!("graph {builder} is building slot {slot}"),
             )));
         }
-        self.enqueue_setup_job(ctx, JOB_BUILD_GRAPH, &[]);
+        let start = OperatorStart {
+            instance_id: session.instance_id,
+            operator_pubkey: session.operator_pubkey,
+        };
+        self.enqueue_setup_job(ctx, JOB_BUILD_GRAPH, &bincode::serialize(&start)?);
         Ok(ApplyOutcome::Applied)
     }
 
@@ -997,7 +848,7 @@ impl GraphAggregate {
 
     /// Other roles: a graph still without committee pre-signatures at the
     /// abandon height turns Obsoleted (`finish` closes its deliveries and
-    /// jobs), and a verifier setup whose graph never arrived closes them here.
+    /// jobs).
     /// An Obsoleted graph is still probed for its Pre-Kickoff, which brings
     /// it back.
     async fn abandon_watched_setup(
@@ -1008,41 +859,24 @@ impl GraphAggregate {
         row: Option<&store::Graph>,
         abandoned: &SetupAbandoned,
     ) -> anyhow::Result<ApplyOutcome> {
-        match row {
-            Some(row) => {
-                if row.status != GraphStatus::OperatorPresigned.to_string() {
-                    return Ok(ApplyOutcome::Applied);
-                }
-                ctx.storage
-                    .transition_graph_status(
-                        row.instance_id,
-                        graph_id,
-                        GraphStatus::Obsoleted,
-                        GraphStatusSource::ChainReconcile,
-                        None,
-                    )
-                    .await?;
-            }
-            None => {
-                if state.abandoned || state.setup_admission.is_none() {
-                    return Ok(ApplyOutcome::Applied);
-                }
-                ctx.effects.close_outbox(
-                    EngineOutboxCloseTarget::Aggregate {
-                        aggregate_kind: GRAPH_KIND.to_string(),
-                        aggregate_id: graph_id.to_string(),
-                    },
-                    "setup abandoned",
-                );
-                ctx.effects.cancel_phase_jobs(JOB_PHASE);
-            }
+        let Some(row) = row else { return Ok(ApplyOutcome::Applied) };
+        if row.status != GraphStatus::OperatorPresigned.to_string() {
+            return Ok(ApplyOutcome::Applied);
         }
+        ctx.storage
+            .transition_graph_status(
+                row.instance_id,
+                graph_id,
+                GraphStatus::Obsoleted,
+                GraphStatusSource::ChainReconcile,
+                None,
+            )
+            .await?;
         state.abandoned = true;
         warn!(
             event = "graph_abandoned",
             graph_id = %graph_id,
             instance_id = %abandoned.instance_id,
-            built = row.is_some(),
             height = abandoned.height,
             abandon_height = abandoned.abandon_height,
             "graph without committee pre-signatures at the abandon height; deliveries closed"
@@ -1068,7 +902,7 @@ impl GraphAggregate {
                 ctx.effects.wake(slot_ref(&row.operator_pubkey, row.kickoff_index as u64));
             }
             if signing_round_over(status) {
-                for phase in [PHASE_COLLECT, PHASE_SIGNING, PHASE_ENDORSE, PHASE_SETUP] {
+                for phase in [PHASE_COLLECT, PHASE_SIGNING, PHASE_SETUP] {
                     ctx.effects.close_outbox(
                         EngineOutboxCloseTarget::Phase {
                             aggregate_kind: GRAPH_KIND.to_string(),
@@ -1163,8 +997,8 @@ impl AggregateHandler for GraphAggregate {
                     // (`build_ready`), so the previous slot need not be finalized, or even
                     // built, to start.
                     state.instance_id = Some(start.instance_id);
-                    state.operator_pubkey = Some(start.operator_pubkey.clone());
-                    self.enqueue_setup_job(ctx, JOB_OPERATOR_INIT, payload);
+                    state.operator_pubkey = Some(start.operator_pubkey);
+                    record_event_in(ctx.storage, build_ready_event(graph_id)).await?;
                     ApplyOutcome::Applied
                 }
             }
@@ -1199,7 +1033,9 @@ impl AggregateHandler for GraphAggregate {
                 // next slot.
                 ApplyOutcome::Applied
             }
-            EVENT_BUILD_READY => self.apply_build_ready(ctx, graph_id, row.as_ref()).await?,
+            EVENT_BUILD_READY => {
+                self.apply_build_ready(ctx, graph_id, row.as_ref(), &state).await?
+            }
             EVENT_SETUP_ABANDONED => {
                 let abandoned: SetupAbandoned = match bincode::deserialize(payload) {
                     Ok(abandoned) => abandoned,
@@ -1357,16 +1193,8 @@ mod tests {
 
     #[test]
     fn routes_follow_the_role_table() {
-        assert_eq!(route_action("InitGraph", &Actor::Verifier), Some(JOB_VERIFIER_SETUP));
-        assert_eq!(route_action("InitGraph", &Actor::Committee), None);
-        assert_eq!(
-            route_action("VerifierReady", &Actor::Operator),
-            Some(JOB_INGEST_VERIFIER_READY)
-        );
-        assert_eq!(
-            route_action("CreateGraph", &Actor::Verifier),
-            Some(JOB_VERIFIER_VALIDATE_GRAPH)
-        );
+        assert_eq!(route_action("CreateGraph", &Actor::Verifier), None);
+        assert_eq!(route_action("GraphFinalize", &Actor::Verifier), Some(JOB_INGEST_FINALIZED));
         assert_eq!(
             route_action("CreateGraph", &Actor::Committee),
             Some(JOB_COMMITTEE_INGEST_GRAPH)
@@ -1377,10 +1205,10 @@ mod tests {
         assert_eq!(route_action("EndorseGraph", &Actor::Committee), None);
         assert_eq!(route_action("GraphFinalize", &Actor::Watchtower), Some(JOB_INGEST_FINALIZED));
         assert_eq!(route_action("PeginConfirmNonce", &Actor::Committee), None);
-        for kind in ["VerifierReady", "CreateGraph", "GraphFinalize"] {
+        for kind in ["CreateGraph", "GraphFinalize"] {
             assert!(ack_required(kind), "{kind}");
         }
-        assert!(!ack_required("NonceGeneration") && !ack_required("InitGraph"));
+        assert!(!ack_required("NonceGeneration"));
     }
 
     #[test]
@@ -1419,7 +1247,7 @@ mod tests {
         plan.send(PlannedMessage {
             outbox_id: "o".into(),
             phase_ref: PHASE_SETUP.into(),
-            kind: "InitGraph".into(),
+            kind: "CreateGraph".into(),
             actor: "Verifier".into(),
             payload: vec![1, 2, 3],
             ack_set: Some(BTreeMap::from([("p".to_string(), "d".to_string())])),

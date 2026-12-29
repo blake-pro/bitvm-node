@@ -11,7 +11,7 @@ include!("fixtures/admission.rs");
 include!("fixtures/isolate.rs");
 
 fn graphs() -> impl Iterator<Item = BitvmGcGraph> {
-    std::iter::once(generate_bitvm_graph(admission_parameters(Network::Regtest, 1)).unwrap())
+    std::iter::once(generate_bitvm_graph(admission_parameters(Network::Regtest)).unwrap())
 }
 
 fn spends(tx: &Transaction, expected: &[Input]) {
@@ -200,7 +200,7 @@ fn committee_signs_both_spends_of_the_force_skip_connector() {
     };
     use bitvm_lib::{committee::*, connectors::base::TaprootConnector, operator::*};
 
-    let mut graph = generate_bitvm_graph(admission_parameters(Network::Regtest, 1)).unwrap();
+    let mut graph = generate_bitvm_graph(admission_parameters(Network::Regtest)).unwrap();
     let mut seed = [0u8; 32];
     seed[28..].copy_from_slice(&1u32.to_be_bytes());
     let keypair = Keypair::from_secret_key(SECP256K1, &SecretKey::from_slice(&seed).unwrap());

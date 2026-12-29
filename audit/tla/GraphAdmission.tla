@@ -1,14 +1,13 @@
 ---- MODULE GraphAdmission ----
 (***************************************************************************)
-(* Graph admission at its four boundaries, and what a malformed graph      *)
+(* Graph admission at its three boundaries, and what a malformed graph      *)
 (* message does to the engine's poison backoff (audit H9).                 *)
 (*                                                                         *)
 (* Boundaries and the Rust code each one mirrors:                          *)
-(*   Create       committee_ingest_graph -> validate_init_graph_base       *)
+(*   Create       committee_ingest_graph -> validate_init_graph            *)
 (*                (node/src/aggregates/graph_jobs.rs,                      *)
 (*                 node/src/utils/graph_validate.rs)                       *)
 (*   Finalized    ingest_finalized -> validate_finalized_graph             *)
-(*   VerifierRecv verifier_validate_graph (graph_jobs.rs)                  *)
 (*   Pull         fetch_graph -> validate_and_store                        *)
 (*                (node/src/aggregates/graph_fetch.rs)                     *)
 (*                                                                         *)
@@ -19,8 +18,7 @@
 (*              validate_graph_policy. Local and side-effect-free: no      *)
 (*              backend call, no store write. Error is                     *)
 (*              SpecialError::InvalidGraph, i.e. FailureClass::Permanent.  *)
-(*   Member     local membership (local_member / find_verifier_index_     *)
-(*              by_pubkey); not a member -> Step::ignore.                  *)
+(*   Member     local_member ignores non-committee nodes.                  *)
 (*   Bind       validate_graph_instance_parameters: read the instance from *)
 (*              GoatChain (read_instance_info_from_goat, whose committee   *)
 (*              key now goes through checked_committee_key) and Bitcoin.   *)
@@ -41,9 +39,8 @@
 (*                                                                         *)
 (* PreFix = TRUE models the code before the fix: no preflight, the graph   *)
 (* was rebuilt first (empty committee and u64 amounts panicked inside      *)
-(* musig2 key aggregation and Amount addition), the verifier did no chain  *)
-(* binding, and read_instance_info_from_goat panicked on an empty          *)
-(* on-chain committee.                                                     *)
+(* musig2 key aggregation and Amount addition), and read_instance_info_from_goat *)
+(* panicked on an empty on-chain committee.                                *)
 (*                                                                         *)
 (* Not modelled: the H13 setup budget and the other identity/protocol      *)
 (* admission rules. Nothing here is a liveness claim for graph setup.      *)
@@ -55,15 +52,15 @@ CONSTANTS
     QueueLen,   \* messages for one (graph, action) in the process model
     MaxTime     \* clock bound for the process model
 
-Boundaries == {"Create", "Finalized", "VerifierRecv", "Pull"}
+Boundaries == {"Create", "Finalized", "Pull"}
 
 (* Malformed input the preflight targets (validate_basic):                 *)
 (*   EmptyCommittee  committee_pubkeys empty (checked_committee_key)       *)
 (*   AmountOverflow  peg-in / fee / input / prekickoff amounts that        *)
 (*                   overflow or exceed MAX_MONEY (checked_money_sum)      *)
-(*   LengthMismatch  watchtower hashlocks, verifier slots, final-message   *)
-(*                   hashlocks or replenish inputs vs prev-outs            *)
-Defects == {"EmptyCommittee", "AmountOverflow", "LengthMismatch", "WrongVerifierCount", "WrongManifest", "OversizedFunding"}
+(*   LengthMismatch  watchtower or final-message hashlocks, or replenish   *)
+(*                   inputs vs prev-outs                                   *)
+Defects == {"EmptyCommittee", "AmountOverflow", "LengthMismatch", "WrongManifest", "OversizedFunding"}
 \* Defects in the instance parameters (the part compared with GoatChain).
 InstanceDefects == {"EmptyCommittee", "AmountOverflow"}
 \* Defects that panicked in reconstruction before the fix (the admission
@@ -87,12 +84,10 @@ Checks(b) ==
     IF PreFix THEN
         CASE b = "Create"       -> <<"Member", "Construct", "Sigs", "Bind", "Apply">>
           [] b = "Finalized"    -> <<"Construct", "Sigs", "Bind", "Apply">>
-          [] b = "VerifierRecv" -> <<"Member", "Construct", "Sigs", "Apply">>
           [] b = "Pull"         -> <<"Construct", "Sigs", "Bind", "Apply">>
     ELSE
         CASE b = "Create"       -> <<"Member", "Preflight", "Bind", "Construct", "Sigs", "Apply">>
           [] b = "Finalized"    -> <<"Preflight", "Bind", "Construct", "Sigs", "Apply">>
-          [] b = "VerifierRecv" -> <<"Preflight", "Member", "Bind", "Construct", "Sigs", "Apply">>
           [] b = "Pull"         -> <<"Preflight", "Bind", "Construct", "Sigs", "Apply">>
 
 \* Result of one check: "Pass", or the message's outcome.

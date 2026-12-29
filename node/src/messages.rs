@@ -1,6 +1,4 @@
-//! Wire messages of the node: the envelope, the message kinds and their
-//! routing table, and the signatures that bind InitGraph and NodeInfo to
-//! their authors.
+//! Wire messages, role routing and authenticated NodeInfo bindings.
 
 use alloy::primitives::Address as EvmAddress;
 use anyhow::{Context, Result};
@@ -55,14 +53,8 @@ pub trait HasBusinessRef {
 pub enum GOATMessageContent {
     #[business_ref(graph)]
     CreateGraph(CreateGraph),
-    #[business_ref(graph)]
-    InitGraph(InitGraph),
-    #[business_ref(graph)]
-    VerifierReady(VerifierReady),
     #[business_ref(unscoped)]
     GraphSetupAck(GraphSetupAck),
-    #[business_ref(graph)]
-    VerifierGraphParamsEndorsement(VerifierGraphParamsEndorsement),
     #[business_ref(graph)]
     NonceGeneration(NonceGeneration),
     #[business_ref(graph)]
@@ -93,10 +85,7 @@ impl MessageKind {
     pub fn handled_by(self, actor: &Actor) -> bool {
         match self {
             Self::GraphSetupAck | Self::RequestNodeInfo | Self::ResponseNodeInfo => true,
-            Self::InitGraph
-            | Self::VerifierReady
-            | Self::CreateGraph
-            | Self::VerifierGraphParamsEndorsement
+            Self::CreateGraph
             | Self::NonceGeneration
             | Self::AggNonceConsensus
             | Self::CommitteePresign
@@ -138,138 +127,11 @@ impl GOATMessageContent {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone)]
-pub struct InitGraph {
-    pub instance_id: Uuid,
-    pub graph_id: Uuid,
-    pub operator_pubkey: PublicKey,
-    pub operator_peer_id: Vec<u8>,
-    pub signature: SchnorrSignature,
-}
-
-const INIT_GRAPH_SIGNATURE_DOMAIN: &[u8] = b"bitvm2-node/init-graph/v1";
-
-fn init_graph_signature_message(
-    instance_id: Uuid,
-    graph_id: Uuid,
-    operator_pubkey: &PublicKey,
-    operator_peer_id: &[u8],
-) -> SecpMessage {
-    let mut hasher = Sha256::new();
-    hasher.update(INIT_GRAPH_SIGNATURE_DOMAIN);
-    hasher.update(instance_id.as_bytes());
-    hasher.update(graph_id.as_bytes());
-    hasher.update(operator_pubkey.to_bytes());
-    hasher.update((operator_peer_id.len() as u32).to_be_bytes());
-    hasher.update(operator_peer_id);
-    SecpMessage::from_digest(hasher.finalize().into())
-}
-
-pub fn sign_init_graph(
-    instance_id: Uuid,
-    graph_id: Uuid,
-    operator_keypair: &Keypair,
-    operator_peer_id: Vec<u8>,
-) -> InitGraph {
-    let operator_pubkey = operator_keypair.public_key().into();
-    let signature = SECP256K1.sign_schnorr(
-        &init_graph_signature_message(instance_id, graph_id, &operator_pubkey, &operator_peer_id),
-        operator_keypair,
-    );
-    InitGraph { instance_id, graph_id, operator_pubkey, operator_peer_id, signature }
-}
-
-pub fn verify_init_graph_signature(message: &InitGraph) -> bool {
-    SECP256K1
-        .verify_schnorr(
-            &message.signature,
-            &init_graph_signature_message(
-                message.instance_id,
-                message.graph_id,
-                &message.operator_pubkey,
-                &message.operator_peer_id,
-            ),
-            &XOnlyPublicKey::from(message.operator_pubkey),
-        )
-        .is_ok()
-}
-#[derive(Serialize, Deserialize, Clone)]
-pub struct VerifierReady {
-    pub instance_id: Uuid,
-    pub graph_id: Uuid,
-    pub verifier_pubkey: PublicKey,
-    /// `verifier_pubkey`'s signature binding it to the sending peer for this
-    /// graph; see [`sign_verifier_ready`].
-    pub signature: SchnorrSignature,
-}
-
-const VERIFIER_READY_SIGNATURE_DOMAIN: &[u8] = b"bitvm2-node/stark-verifier-ready/v1";
-
-/// Bind the verifier key to the authenticated sender and graph.
-fn verifier_ready_signature_message(
-    instance_id: Uuid,
-    graph_id: Uuid,
-    verifier_pubkey: &PublicKey,
-    verifier_peer_id: &[u8],
-) -> SecpMessage {
-    let mut hasher = Sha256::new();
-    hasher.update(VERIFIER_READY_SIGNATURE_DOMAIN);
-    hasher.update(instance_id.as_bytes());
-    hasher.update(graph_id.as_bytes());
-    hasher.update(verifier_pubkey.to_bytes());
-    hasher.update((verifier_peer_id.len() as u32).to_be_bytes());
-    hasher.update(verifier_peer_id);
-    SecpMessage::from_digest(hasher.finalize().into())
-}
-
-pub fn sign_verifier_ready(
-    instance_id: Uuid,
-    graph_id: Uuid,
-    verifier_keypair: &Keypair,
-    verifier_peer_id: &[u8],
-) -> VerifierReady {
-    let verifier_pubkey = verifier_keypair.public_key().into();
-    let signature = SECP256K1.sign_schnorr(
-        &verifier_ready_signature_message(
-            instance_id,
-            graph_id,
-            &verifier_pubkey,
-            verifier_peer_id,
-        ),
-        verifier_keypair,
-    );
-    VerifierReady { instance_id, graph_id, verifier_pubkey, signature }
-}
-
-/// Whether `message.verifier_pubkey` signed its binding to `sender`.
-pub fn verify_verifier_ready_signature(message: &VerifierReady, sender: &[u8]) -> bool {
-    SECP256K1
-        .verify_schnorr(
-            &message.signature,
-            &verifier_ready_signature_message(
-                message.instance_id,
-                message.graph_id,
-                &message.verifier_pubkey,
-                sender,
-            ),
-            &XOnlyPublicKey::from(message.verifier_pubkey),
-        )
-        .is_ok()
-}
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct GraphSetupAck {
     pub delivery_id: String,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
-pub struct VerifierGraphParamsEndorsement {
-    pub instance_id: Uuid,
-    pub graph_id: Uuid,
-    pub verifier_pubkey: PublicKey,
-    pub verifier_index: usize,
-    pub canonical_graph_params_hash: [u8; 32],
-    pub signature: SchnorrSignature,
-}
 #[derive(Serialize, Deserialize, Clone)]
 pub struct CreateGraph {
     pub instance_id: Uuid,
@@ -448,26 +310,6 @@ impl GOATMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn verifier_ready_binds_the_verifier_key_to_its_sender() {
-        let keypair = |seed| Keypair::from_seckey_slice(SECP256K1, &[seed; 32]).unwrap();
-        let (instance_id, graph_id) = (Uuid::new_v4(), Uuid::new_v4());
-        let (holder, other) = (libp2p::PeerId::random(), libp2p::PeerId::random());
-        let message = sign_verifier_ready(instance_id, graph_id, &keypair(1), &holder.to_bytes());
-        assert!(verify_verifier_ready_signature(&message, &holder.to_bytes()));
-        // The holder's message relayed or replayed by another peer.
-        assert!(!verify_verifier_ready_signature(&message, &other.to_bytes()));
-        // Another peer claiming the holder's key with its own signature.
-        let mut squatted =
-            sign_verifier_ready(instance_id, graph_id, &keypair(2), &other.to_bytes());
-        squatted.verifier_pubkey = message.verifier_pubkey;
-        assert!(!verify_verifier_ready_signature(&squatted, &other.to_bytes()));
-        // The holder's signature reused for another graph.
-        let mut moved = message.clone();
-        moved.graph_id = Uuid::new_v4();
-        assert!(!verify_verifier_ready_signature(&moved, &holder.to_bytes()));
-    }
 
     #[test]
     fn every_wire_kind_is_routed_or_immediate() {

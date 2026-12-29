@@ -99,13 +99,7 @@ pub struct BitvmGcGraphParameters {
     pub operator_receive_address: Address,
     pub watchtower_pubkeys: Vec<XOnlyPublicKey>,
     pub watchtower_ack_hashlocks: Vec<LabelHash>,
-    pub gc_data: Vec<BitvmGcCircuitData>,
-}
-
-#[derive(Serialize, Deserialize, PartialEq, Eq, Clone)]
-pub struct BitvmGcCircuitData {
-    pub verifier_pubkey: PublicKey,
-    pub manifest: crate::stark_gc::validity_proof::Manifest,
+    pub gc_manifest: crate::stark_gc::validity_proof::Manifest,
 }
 
 /// Fallible aggregation for untrusted committee lists. musig2 panics on an empty list.
@@ -323,15 +317,13 @@ impl BitvmGcGraphParameters {
             self.watchtower_pubkeys.len() == self.watchtower_ack_hashlocks.len(),
             "watchtower hashlock count mismatch"
         );
-        let [slot] = self.gc_data.as_slice() else { anyhow::bail!("expected one STARK verifier") };
-        let m = &slot.manifest;
+        let m = &self.gc_manifest;
         let net = std::env::var("BITCOIN_NETWORK")?;
         let g = crate::stark_gc::Graph::new(
             Some(&net),
             self.network(),
             self.graph_id,
             self.operator_pubkey,
-            &[slot.verifier_pubkey],
             m.statement.graph.circuit(),
         )?;
         m.check(Some(&net), &g, m.statement.layout)?;
@@ -807,7 +799,7 @@ mod admission_tests {
 
     #[test]
     fn malformed_instances_return_errors_instead_of_panicking_in_both_builders() {
-        let valid = admission_parameters(Network::Regtest, 1).instance_parameters;
+        let valid = admission_parameters(Network::Regtest).instance_parameters;
         valid.validate_basic().unwrap();
         for case in 0..5 {
             let mut bad = valid.clone();
@@ -831,14 +823,14 @@ mod admission_tests {
 
     #[test]
     fn reconstruction_rejects_malformed_parameters_before_signatures() {
-        let valid = admission_parameters(Network::Regtest, 1);
+        let valid = admission_parameters(Network::Regtest);
         for case in 0..4 {
             let mut bad = valid.clone();
             match case {
                 0 => bad.instance_parameters.committee_pubkeys.clear(),
                 1 => bad.instance_parameters.pegin_amount = Amount::from_sat(u64::MAX),
                 2 => bad.watchtower_ack_hashlocks.clear(),
-                _ => bad.gc_data.clear(),
+                _ => bad.gc_manifest.commitment[0] ^= 1,
             }
             let simplified = SimplifiedBitvmGcGraph {
                 parameters: bad,
@@ -861,8 +853,7 @@ mod admission_tests {
             return;
         }
         let mut graph =
-            crate::operator::generate_bitvm_graph(admission_parameters(Network::Regtest, 1))
-                .unwrap();
+            crate::operator::generate_bitvm_graph(admission_parameters(Network::Regtest)).unwrap();
         graph.committee_pre_signed = true;
         graph.parameters.instance_parameters.committee_pubkeys.clear();
         assert!(

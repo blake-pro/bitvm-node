@@ -314,12 +314,6 @@ impl PeerRegistry {
         self.lock().verifiers.contains(&peer.to_bytes())
     }
 
-    /// Whether the verifier set was ever fetched; before that nobody is
-    /// turned away for not being in it.
-    pub fn verifier_set_loaded(&self) -> bool {
-        self.lock().verifiers_fetched_at.is_some()
-    }
-
     pub fn sender_class(&self, peer: &PeerId, now: Instant) -> SenderClass {
         let state = self.lock();
         if state.committee.get(peer).is_some_and(|entry| entry.is_registered(now)) {

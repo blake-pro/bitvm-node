@@ -209,32 +209,6 @@ impl GraphRuntimeUpdate {
 }
 
 impl StorageProcessor<'_> {
-    pub async fn bind_stark_peer(
-        &mut self,
-        graph: Uuid,
-        instance: Uuid,
-        key: &str,
-        peer: &str,
-    ) -> anyhow::Result<bool> {
-        sqlx::query("INSERT INTO stark_peer(graph_id,instance_id,pubkey,peer_id) VALUES (?,?,?,?) ON CONFLICT(graph_id) DO NOTHING")
-            .bind(graph).bind(instance).bind(key).bind(peer).execute(self.conn()).await?;
-        Ok(self.stark_peer(graph, instance).await? == Some((key.into(), peer.into())))
-    }
-
-    pub async fn stark_peer(
-        &mut self,
-        graph: Uuid,
-        instance: Uuid,
-    ) -> anyhow::Result<Option<(String, String)>> {
-        Ok(sqlx::query_as(
-            "SELECT pubkey,peer_id FROM stark_peer WHERE graph_id=? AND instance_id=?",
-        )
-        .bind(graph)
-        .bind(instance)
-        .fetch_optional(self.conn())
-        .await?)
-    }
-
     pub async fn record_disprove_candidate(
         &mut self,
         graph: Uuid,

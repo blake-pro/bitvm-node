@@ -26,9 +26,22 @@ The legend explains the signature notation.
 |------|----------------|
 | Committee | Presign transactions and endorse peg-ins and graphs |
 | Operator | Build graphs, publish assertions, and execute claims |
-| Verifier | Prepare circuits, verify assertions, and submit disproofs |
+| Verifier | Challenge kickoffs, verify assertions, and submit disproofs |
 | Watchtower | Monitor Bitcoin and submit Watchtower challenges |
 | Relayer | Committee mode that posts data to GOAT and serves graph requests |
+
+## Graph setup and disputes
+
+The Operator sends `CreateGraph` directly to the Committee for presigning.
+Setup requires no online Verifier. Any Verifier can receive `GraphFinalize`
+or fetch the finalized graph later, validate it, and challenge an eligible
+kickoff or disprove an invalid assertion.
+
+Each graph commits to one public STARK GC manifest. Verifiers need the matching
+circuit tape and public artifacts. Set `STARK_GC_SOURCE_DIR` to the public
+artifact directory to import them into a separate local `STARK_GC_DIR`.
+Graphs created with a designated Verifier use an incompatible format. Upgrade
+all participants together and run setup again for new graphs.
 
 ## Execution
 

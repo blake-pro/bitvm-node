@@ -11,7 +11,7 @@ use super::replay::{
 };
 use super::strikes::{STRIKE_BAN, STRIKE_LIMIT, STRIKE_WINDOW};
 use super::*;
-use crate::messages::{AggNonceConsensus, InitGraph, sign_init_graph};
+use crate::messages::AggNonceConsensus;
 use bitvm_lib::actors::Actor;
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -123,14 +123,6 @@ async fn durable_bytes() -> Vec<u8> {
     committee_vote().serialize_message().await.unwrap()
 }
 
-/// An operator's recruitment: kept by verifiers, relayed by everyone else.
-fn init_graph() -> GOATMessage {
-    let keypair = test_keypair(5);
-    let init: InitGraph =
-        sign_init_graph(Uuid::new_v4(), Uuid::new_v4(), &keypair, PeerId::random().to_bytes());
-    GOATMessage::new(Actor::Verifier, GOATMessageContent::InitGraph(init))
-}
-
 #[test]
 fn envelope_limits_depend_on_the_encoding_and_the_sender() {
     let json = vec![b'{'; 1025];
@@ -147,15 +139,7 @@ fn envelope_limits_depend_on_the_encoding_and_the_sender() {
 
 #[tokio::test]
 async fn stark_setup_uses_bounded_json_and_rejects_binary() {
-    let message = GOATMessage::new(
-        Actor::Operator,
-        GOATMessageContent::VerifierReady(crate::messages::sign_verifier_ready(
-            Uuid::new_v4(),
-            Uuid::new_v4(),
-            &test_keypair(7),
-            &libp2p::PeerId::random().to_bytes(),
-        )),
-    );
+    let message = committee_vote();
     let bytes = message.serialize_message().await.unwrap();
     assert!(!GOATMessage::is_binary_envelope(&bytes));
     let limits = InboundLimits::with_inbox_bytes(2 << 20, 2 << 30);
@@ -793,45 +777,6 @@ async fn binary_envelope_is_reserved_for_gen_circuits_from_verifiers() {
     assert!(matches!(verdict, InboundVerdict::Drop(DropReason::UnexpectedBinaryKind)));
 }
 
-/// A verifier's endorsement of the graph parameters.
-fn verifier_endorsement() -> GOATMessage {
-    use crate::messages::VerifierGraphParamsEndorsement;
-    let keypair = test_keypair(9);
-    let digest = bitcoin::secp256k1::Message::from_digest([5; 32]);
-    GOATMessage::new(
-        Actor::Committee,
-        GOATMessageContent::VerifierGraphParamsEndorsement(VerifierGraphParamsEndorsement {
-            instance_id: Uuid::new_v4(),
-            graph_id: Uuid::new_v4(),
-            verifier_pubkey: bitcoin::PublicKey::new(keypair.public_key()),
-            verifier_index: 0,
-            canonical_graph_params_hash: [5; 32],
-            signature: bitcoin::secp256k1::Secp256k1::new().sign_schnorr(&digest, &keypair),
-        }),
-    )
-}
-
-#[tokio::test]
-async fn parameter_endorsements_come_from_the_verifier_set_once_it_is_loaded() {
-    let local_db = store::create_local_db("sqlite::memory:").await;
-    let gates = TestGates::new(PeerRateLimiter::new(10.0, 1.0, 16));
-    let now = Instant::now();
-    let (verifier, stranger) = (PeerId::random(), PeerId::random());
-    // The stranger is registered (a committee peer), just not a verifier.
-    gates.registry.record_committee_peer(&stranger, Some(true), now);
-    let message = verifier_endorsement().serialize_message().await.unwrap();
-
-    // Before the set is known nobody is turned away on it.
-    let verdict = gates.evaluate(&local_db, &SMALL, &stranger, 1, &message, now).await;
-    assert!(matches!(verdict, InboundVerdict::Enqueue { .. }));
-
-    gates.registry.record_verifier_set(Some(vec![verifier.to_bytes()]), now);
-    let verdict = gates.evaluate(&local_db, &SMALL, &stranger, 2, &message, now).await;
-    assert!(matches!(verdict, InboundVerdict::Drop(DropReason::EndorsementFromNonVerifier)));
-    let verdict = gates.evaluate(&local_db, &SMALL, &verifier, 1, &message, now).await;
-    assert!(matches!(verdict, InboundVerdict::Enqueue { .. }));
-}
-
 #[tokio::test]
 async fn immediate_messages_are_rate_limited_per_sender() {
     use crate::messages::NodeInfo;
@@ -1207,8 +1152,9 @@ fn handled_kinds_follow_the_role_table() {
         }
     }
     // Graph-phase kinds follow the Graph aggregate's routing table.
-    assert!(MessageKind::InitGraph.handled_by(&Actor::Verifier));
-    assert!(!MessageKind::InitGraph.handled_by(&Actor::Committee));
+    assert!(!MessageKind::CreateGraph.handled_by(&Actor::Verifier));
+    assert!(MessageKind::CreateGraph.handled_by(&Actor::Committee));
+    assert!(MessageKind::GraphFinalize.handled_by(&Actor::Verifier));
     assert!(MessageKind::GraphFinalize.handled_by(&Actor::Watchtower));
 }
 
@@ -1257,8 +1203,9 @@ fn shared_rate_tiers_keep_a_reserve_for_the_committee() {
 #[tokio::test]
 async fn forwarding_for_unregistered_authors_is_budgeted() {
     let local_db = store::create_local_db("sqlite::memory:").await;
-    // A committee node relays the operator's recruitment to verifiers.
+    // A verifier relays committee votes without storing them.
     let mut gates = TestGates::new(PeerRateLimiter::new(10.0, 1.0, 16));
+    gates.local_actor = Actor::Verifier;
     let tier = TierRate { msg_burst: 2, msg_per_sec: 0, byte_burst: 1 << 20, byte_per_sec: 0 };
     gates.rate_limiter = InboundRateLimiter::new(RateLimits {
         unregistered_forward: tier,
@@ -1267,12 +1214,12 @@ async fn forwarding_for_unregistered_authors_is_budgeted() {
     let now = Instant::now();
 
     for sequence_number in 0..2 {
-        let data = init_graph().serialize_message().await.unwrap();
+        let data = committee_vote().serialize_message().await.unwrap();
         let verdict =
             gates.evaluate(&local_db, &SMALL, &PeerId::random(), sequence_number, &data, now).await;
         assert!(matches!(verdict, InboundVerdict::Forward));
     }
-    let data = init_graph().serialize_message().await.unwrap();
+    let data = committee_vote().serialize_message().await.unwrap();
     let verdict = gates.evaluate(&local_db, &SMALL, &PeerId::random(), 9, &data, now).await;
     assert!(matches!(verdict, InboundVerdict::Drop(DropReason::ForwardRate)));
 

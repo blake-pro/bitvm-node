@@ -52,7 +52,7 @@ fn dynamic_challenge_payment_preserves_c_only_funding() {
     if isolate() {
         return;
     }
-    let graph = generate_bitvm_graph(admission_parameters(Network::Regtest, 1)).unwrap();
+    let graph = generate_bitvm_graph(admission_parameters(Network::Regtest)).unwrap();
     let challenge = &graph.challenge;
     let a = &challenge.prev_scripts()[0];
     let acp = |tx: &Transaction| digest(tx, challenge.prev_outs(), 0, a, SinglePlusAnyoneCanPay);
@@ -137,7 +137,7 @@ fn wci_precedes_the_operator_constant_and_has_no_unassigned_output() {
     if isolate() {
         return;
     }
-    let mut params = admission_parameters(Network::Regtest, 1);
+    let mut params = admission_parameters(Network::Regtest);
     let graph = generate_bitvm_graph(params.clone()).unwrap();
     let init = &graph.watchtower_challenge_init;
     let n = params.watchtower_pubkeys.len();
@@ -233,7 +233,7 @@ fn stark_d_classifies_only_the_authenticated_spent_leaf() {
     };
     use bitvm_gc::scripts::{UNSPENDABLE_TAPROOT_PUBLIC_KEY, generate_timelock_taproot_script};
 
-    let params = admission_parameters(Network::Regtest, 1);
+    let params = admission_parameters(Network::Regtest);
     let operator = params.operator_pubkey.inner.x_only_public_key().0;
     let take2 = generate_timelock_taproot_script(&operator, params.timelock_config.connector_d);
     let label = [7u8; 16];
@@ -331,7 +331,7 @@ fn funding_weight_floor_counts_reveal_inputs_not_transactions() {
         AssertInputScheme, Layout, MAX_CHUNKS_PER_INPUT, PUBLIC_CHUNKS, VERSION,
     };
 
-    let graph = generate_bitvm_graph(admission_parameters(Network::Regtest, 1)).unwrap();
+    let graph = generate_bitvm_graph(admission_parameters(Network::Regtest)).unwrap();
     let c = graph.kickoff.connector_c_input().unwrap().outpoint;
     let anchor = graph.kickoff.anchor_input().unwrap().outpoint;
     let p2tr = &graph.kickoff.tx().output[c.vout as usize];

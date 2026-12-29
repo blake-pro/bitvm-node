@@ -15,7 +15,7 @@ wait_all inst "$B" UserBroadcastPeginPrepare 240 || exit 1
 sA=$(all_inst "$A"); log "A: $sA"
 [[ $(grep -o "=UserBroadcastPeginPrepare " <<<"$sA " | wc -l) -eq ${#NODES[@]} ]] || { log "FAIL: A left its ceremony before B's Prepare confirmed, no overlap: $sA"; exit 1; }
 log "operator sessions: $(db operator_0 "select substr(hex(instance_id),1,8)||':'||substr(hex(graph_id),1,8) from pending_graph_init" | tr '\n' ' ')"
-log "operator build jobs: $(db operator_0 "select substr(aggregate_id,1,8)||':'||action||':'||state from engine_job where action in ('build_graph','ingest_verifier_ready','verifier_setup') and state in ('Pending','Running')" | tr '\n' ' ')"
+log "operator build jobs: $(db operator_0 "select substr(aggregate_id,1,8)||':'||action||':'||state from engine_job where action='build_graph' and state in ('Pending','Running')" | tr '\n' ' ')"
 # each instance: wait for the relayer's Peg-In-Confirm to be broadcast, then confirm it with a block (the fast
 # poll otherwise mines before B's confirm reaches the mempool and B stays Presigned with the miner stopped)
 confirm() { wait_log committee_0 "Peg-In-Confirm broadcast.*$1\|$1.*Peg-In-Confirm broadcast" 300 || return 1; wait_mempool 120 || return 1; mine 1; }

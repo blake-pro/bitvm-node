@@ -432,14 +432,12 @@ impl StarkRuntime {
         let network = crate::env::stark_network()?;
         let check = || -> Result<Graph> {
             crate::env::validate_stark_graph(params)?;
-            let slot = &params.gc_data[0];
-            let m = &slot.manifest;
+            let m = &params.gc_manifest;
             let graph = Graph::new(
                 Some(&network),
                 params.network(),
                 params.graph_id,
                 params.operator_pubkey,
-                &[slot.verifier_pubkey],
                 self.circuit.id(),
             )?;
             m.check(Some(&network), &graph, self.circuit.layout())?;
@@ -461,7 +459,7 @@ impl StarkRuntime {
 
     pub fn check(&self, params: &bitvm_lib::types::BitvmGcGraphParameters) -> Result<()> {
         let graph = self.setup_graph(params)?;
-        let m = &params.gc_data[0].manifest;
+        let m = &params.gc_manifest;
         let run = || -> Result<()> {
             self.maybe_receive(&graph, m)?;
             self.store.verify(
@@ -482,12 +480,12 @@ impl StarkRuntime {
         params: &bitvm_lib::types::BitvmGcGraphParameters,
     ) -> Result<bool> {
         let _graph = self.setup_graph(params)?;
-        self.store.tables_reclaimed(&params.gc_data[0].manifest)
+        self.store.tables_reclaimed(&params.gc_manifest)
     }
 
     pub fn check_keys_only(&self, params: &bitvm_lib::types::BitvmGcGraphParameters) -> Result<()> {
         let graph = self.setup_graph(params)?;
-        let m = &params.gc_data[0].manifest;
+        let m = &params.gc_manifest;
         self.store.verify_keys_only(&graph, &self.circuit, m).map_err(map_artifact_rejection)
     }
 
@@ -547,15 +545,7 @@ mod tests {
         let key = |x| {
             PublicKey::new(SecretKey::from_slice(&[x; 32]).unwrap().public_key(&Secp256k1::new()))
         };
-        Graph::new(
-            Some("regtest"),
-            Network::Regtest,
-            Uuid::from_u128(id),
-            key(1),
-            &[key(2)],
-            circuit,
-        )
-        .unwrap()
+        Graph::new(Some("regtest"), Network::Regtest, Uuid::from_u128(id), key(1), circuit).unwrap()
     }
     #[test]
     fn capacity_busy_and_corrupt_partial() {
@@ -718,6 +708,49 @@ mod tests {
                 assert!(receiver.verify(&g, &circuit, &m, m.commitment, lock, None).is_err());
             },
         )
+    }
+
+    #[test]
+    fn independent_verifiers_recover_the_same_rejection_from_public_artifacts() {
+        if crate::env::rerun_on_regtest() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let sender = GcArtifactStore::new(dir.path().join("operator"), limits()).unwrap();
+        let public = [9; 96];
+        let tape = bitvm_lib::stark_gc::sample_tape(&public, true);
+        let circuit = Circuit::from_local_tape(&tape).unwrap();
+        let g = graph(42, circuit.id());
+        let master = [3; 32];
+        let m = sender.generate(&g, &circuit, &master).unwrap();
+        let invalid = bitvm_lib::stark_gc::sample_tape(&public, false);
+        let assignment = circuit.encode(&invalid, &public).unwrap();
+        let stacks = adapter::Operator::derive(Some("regtest"), &g, &master)
+            .unwrap()
+            .sign_frozen(Some("regtest"), &m, &public, &assignment)
+            .unwrap();
+
+        let labels = ["first", "second"].map(|name| {
+            let runtime = StarkRuntime {
+                circuit: Circuit::from_local_tape(&tape).unwrap(),
+                store: GcArtifactStore::new(dir.path().join(name), limits()).unwrap(),
+                source_dir: Some(sender.root.clone()),
+            };
+            runtime.maybe_receive(&g, &m).unwrap();
+            runtime
+                .store
+                .verify(
+                    &g,
+                    &runtime.circuit,
+                    &m,
+                    m.commitment,
+                    m.statement.reject_hash,
+                    Some(&stacks),
+                )
+                .unwrap()
+                .expect("invalid assertion must reveal a reject label")
+        });
+        assert_eq!(labels[0], labels[1]);
     }
 
     #[test]

@@ -6,7 +6,7 @@
 //! unfinished at their instance's abandon height.
 
 use super::common::ScanMarks;
-use super::graph::{GRAPH_KIND, GraphState, SetupAbandoned, setup_abandoned_event};
+use super::graph::{SetupAbandoned, setup_abandoned_event};
 use super::graph_pegout::{ChainScan, PegoutSignal, Unusable};
 use super::instance::PeginDeadlines;
 use crate::clock::current_time_secs;
@@ -324,10 +324,7 @@ async fn prekickoff_confirmed(btc_client: &BTCClient, row: &Graph) -> anyhow::Re
 
 /// Report setups unfinished at the abandon height. An operator reports its
 /// pending sessions and built graphs without committee pre-signatures; failed
-/// instances are handled by their own cleanup. Other roles report every graph
-/// without committee pre-signatures and every admitted verifier setup whose
-/// graph never arrived, failed instance or not: nothing else ends their
-/// deliveries.
+/// instances are handled by their own cleanup. Other roles only have stored proposals.
 pub async fn abandon_unfinished_setups(
     local_db: &LocalDB,
     btc_client: &BTCClient,
@@ -381,9 +378,7 @@ pub async fn abandon_unfinished_setups(
     Ok(())
 }
 
-/// `(graph, instance)` of what a non-operator still delivers for: graphs
-/// without committee pre-signatures and admitted verifier setups whose graph
-/// never arrived.
+/// Stored proposals still awaiting committee signatures on a non-operator node.
 pub(super) async fn watched_setups(
     storage: &mut StorageProcessor<'_>,
 ) -> anyhow::Result<BTreeMap<Uuid, Uuid>> {
@@ -392,16 +387,7 @@ pub(super) async fn watched_setups(
             GraphQuery::default().with_statuses(vec![GraphStatus::OperatorPresigned.to_string()]),
         )
         .await?;
-    let unbuilt = storage.list_engine_aggregates_by_status(GRAPH_KIND, "").await?;
-    Ok(graphs
-        .into_iter()
-        .map(|graph| (graph.graph_id, graph.instance_id))
-        .chain(unbuilt.into_iter().filter_map(|aggregate| {
-            let state = GraphState::load(aggregate.state.as_deref());
-            let admission = state.setup_admission.filter(|_| !state.abandoned)?;
-            Some((Uuid::parse_str(&aggregate.aggregate_id).ok()?, admission.instance_id))
-        }))
-        .collect())
+    Ok(graphs.into_iter().map(|graph| (graph.graph_id, graph.instance_id)).collect())
 }
 
 /// The facts of one graph at `height`; `None` when its definition is not

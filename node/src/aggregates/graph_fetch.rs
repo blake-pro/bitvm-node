@@ -335,8 +335,7 @@ mod admission_tests {
         db.migrate().await;
         let (btc, _) = BTCClient::new_mock_client();
         let (goat, _) = GOATClient::new_mock_client();
-        let parameters =
-            admission_parameters(crate::env::get_network(), crate::utils::min_required_verifier());
+        let parameters = admission_parameters(crate::env::get_network());
         let graph_id = parameters.graph_id;
         let instance_id = parameters.instance_parameters.instance_id;
         let lookup = GraphLookup::Id { instance_id, graph_id, finalized: true };
@@ -384,8 +383,7 @@ mod admission_tests {
         db.migrate().await;
         let (btc, _) = BTCClient::new_mock_client();
         let (goat, _) = GOATClient::new_mock_client();
-        let parameters =
-            admission_parameters(crate::env::get_network(), crate::utils::min_required_verifier());
+        let parameters = admission_parameters(crate::env::get_network());
         let graph_id = parameters.graph_id;
         let instance_id = parameters.instance_parameters.instance_id;
         let operator_pubkey = parameters.operator_pubkey.to_string();

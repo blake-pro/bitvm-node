@@ -63,7 +63,6 @@ pub const ENV_PEER_KEY: &str = "PEER_KEY";
 pub const ENV_PROOF_SEVER_URL: &str = "PROOF_SEVER_URL";
 pub const ENV_ACTOR: &str = "ACTOR";
 pub const ENV_COMMITTEE_NUM: &str = "COMMITTEE_NUM";
-pub const ENV_MIN_REQUIRED_VERIFIER: &str = "MIN_REQUIRED_VERIFIER";
 pub const ENV_EXTERNAL_SOCKET_ADDR: &str = "EXTERNAL_SOCKET_ADDR";
 /// Directory of the committee instance key envelopes. Defaults to
 /// `<database directory>/cache/committee-instance-keys`.
@@ -73,7 +72,6 @@ pub const DUST_AMOUNT: u64 = goat::transactions::base::DUST_AMOUNT;
 pub const MAX_CUSTOM_INPUTS: usize = 100;
 
 pub const DEFAULT_CONFIRMATION_TARGET: u16 = 1;
-pub const DEFAULT_MIN_REQUIRED_VERIFIER: usize = 1;
 
 pub const ENV_BITCOIN_NETWORK: &str = "BITCOIN_NETWORK";
 pub const ENV_GOAT_NETWORK: &str = "GOAT_NETWORK";
@@ -253,13 +251,12 @@ pub fn validate_stark_network(network: Network) -> Result<()> {
 /// Check the graph before loading, accepting or signing it during the migration.
 pub fn validate_stark_graph(params: &bitvm_lib::types::BitvmGcGraphParameters) -> Result<()> {
     validate_stark_network(params.network())?;
-    let [verifier] = params.gc_data.as_slice() else {
-        anyhow::bail!("M=1 requires exactly one verifier");
-    };
+    let graph = &params.gc_manifest.statement.graph;
     anyhow::ensure!(
-        verifier.verifier_pubkey.inner.x_only_public_key().0
-            != params.operator_taproot_public_key(),
-        "M=1 requires distinct operator and verifier keys"
+        graph.id() == params.graph_id
+            && graph.operator() == params.operator_pubkey
+            && graph.network() == params.network(),
+        "STARK manifest belongs to another graph, operator or network"
     );
     Ok(())
 }
@@ -776,16 +773,6 @@ pub fn get_operator_proof_wait_secs() -> usize {
         .unwrap_or(DEFAULT_OPERATOR_PROOF_WAIT_SECS)
 }
 
-pub fn get_min_required_verifier() -> anyhow::Result<usize> {
-    match std::env::var(ENV_MIN_REQUIRED_VERIFIER) {
-        Err(std::env::VarError::NotPresent) => Ok(DEFAULT_MIN_REQUIRED_VERIFIER),
-        Err(error) => Err(anyhow::anyhow!("failed to read {ENV_MIN_REQUIRED_VERIFIER}: {error}")),
-        Ok(value) => value.parse::<usize>().ok().filter(|value| *value > 0).ok_or_else(|| {
-            anyhow::anyhow!("{ENV_MIN_REQUIRED_VERIFIER} must be a positive integer, got {value:?}")
-        }),
-    }
-}
-
 pub fn get_operator_vk_hash() -> anyhow::Result<[u8; 32]> {
     let value = std::env::var(ENV_OPERATOR_VK_HASH)
         .map_err(|_| anyhow::anyhow!("{ENV_OPERATOR_VK_HASH} needs to be set"))?;
@@ -987,7 +974,6 @@ pub fn get_genesis_sequencer_commit_id() -> [u8; 32] {
 #[cfg(test)]
 pub(crate) fn rerun_on_regtest() -> bool {
     if std::env::var(ENV_BITCOIN_NETWORK).as_deref() == Ok("regtest")
-        && get_min_required_verifier().ok() == Some(1)
         && std::env::var_os("STARK_FIXTURE").is_some()
     {
         return false;
@@ -1001,7 +987,6 @@ pub(crate) fn rerun_on_regtest() -> bool {
         .env(ENV_GENESIS_SEQUENCER_COMMIT_TXID, "00".repeat(32))
         .env(ENV_GOAT_GATEWAY_CONTRACT_ADDRESS, format!("0x{}", "01".repeat(20)))
         .env(ENV_BITCOIN_NETWORK, "regtest")
-        .env(ENV_MIN_REQUIRED_VERIFIER, "1")
         .args(["--exact", test])
         .output()
         .unwrap();

@@ -50,7 +50,7 @@ pub fn generate_bitvm_graph(params: BitvmGcGraphParameters) -> Result<BitvmGcGra
     use crate::stark_gc::publication::{Publication, Terms, kickoff_budget};
     use bitcoin::hashes::Hash;
     use std::io::Read;
-    let manifest = &params.gc_data[0].manifest;
+    let manifest = &params.gc_manifest;
     let layout = manifest.statement.layout;
     let budget = kickoff_budget(layout, watchtower_num)?;
     let root = std::path::PathBuf::from(std::env::var("STARK_GC_DIR")?);

@@ -140,7 +140,6 @@ fn exercise(core: Option<&Core>) {
         net,
         Uuid::from_u128(42),
         PublicKey::new(op.public_key()),
-        &[PublicKey::new(key(5).public_key())],
         [1; 32],
     )
     .unwrap();
@@ -299,9 +298,15 @@ fn exercise(core: Option<&Core>) {
     assert_eq!(p.reveal_stacks(&reveals).unwrap(), stacks);
     let d = tx_output_input(&complete, 0).unwrap();
     let dp = d.outpoint;
-    let mut reject = p
-        .disprove(Evidence::Reject(label), &[], pay_coin(d.amount - Amount::from_sat(500)))
-        .unwrap();
+    // Either verifier can spend the same D output with the public evidence.
+    let [mut reject, other_reject] = [key(7), key(8)].map(|verifier| {
+        let script = bitcoin::ScriptBuf::new_p2pk(&PublicKey::new(verifier.public_key()));
+        let payout =
+            TxOut { value: d.amount - Amount::from_sat(500), script_pubkey: script.to_p2wsh() };
+        p.disprove(Evidence::Reject(label), &[], payout).unwrap()
+    });
+    assert_ne!(reject.compute_txid(), other_reject.compute_txid());
+    assert!(is_disprove(&other_reject, dp));
     assert!(p.disprove(Evidence::Reject([1; 16]), &[], pay_coin(Amount::from_sat(500))).is_err());
     let ack = AckConnector::new(net, &committee, towers[0].1, &locks);
     let e = ConnectorE::new(net, &committee, &public, &locks);
@@ -532,6 +537,7 @@ fn exercise(core: Option<&Core>) {
         rpc.check(&timeout, false);
         rpc.check(&take2, false);
         rpc.check(&reject, true);
+        rpc.check(&other_reject, true);
         rpc.check(&mismatch, true);
         rpc.check(&wt_timeout, false);
         rpc.check(&nack, true);

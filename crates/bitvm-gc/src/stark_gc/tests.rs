@@ -9,10 +9,10 @@ fn key(i: u8) -> PublicKey {
     PublicKey::new(SecretKey::from_slice(&[i; 32]).unwrap().public_key(&Secp256k1::new()))
 }
 fn graph(id: u128, c: &Circuit) -> Graph {
-    Graph::new(NET, Network::Regtest, Uuid::from_u128(id), key(1), &[key(2)], c.id()).unwrap()
+    Graph::new(NET, Network::Regtest, Uuid::from_u128(id), key(1), c.id()).unwrap()
 }
 #[test]
-fn requires_a_matching_explicit_network_and_one_verifier() {
+fn requires_a_matching_explicit_network_and_valid_operator() {
     let named = [
         ("testnet4", Network::Testnet4),
         ("signet", Network::Signet),
@@ -38,12 +38,15 @@ fn requires_a_matching_explicit_network_and_one_verifier() {
     if std::env::var(ENV_ALLOW_MAINNET).is_err() {
         assert!(require_network(Some("bitcoin"), Network::Bitcoin).is_err());
     }
-    for verifiers in [vec![], vec![key(1)], vec![key(2), key(3)]] {
-        assert!(
-            Graph::new(NET, Network::Regtest, Uuid::from_u128(1), key(1), &verifiers, [0; 32])
-                .is_err()
-        );
-    }
+    let id = Uuid::from_u128(1);
+    let graph = Graph::new(NET, Network::Regtest, id, key(1), [0; 32]).unwrap();
+    assert!(Graph::new(NET, Network::Regtest, Uuid::nil(), key(1), [0; 32]).is_err());
+    let uncompressed = PublicKey::new_uncompressed(key(1).inner);
+    assert!(Graph::new(NET, Network::Regtest, id, uncompressed, [0; 32]).is_err());
+    let mut encoded = serde_json::to_value(&graph).unwrap();
+    assert!(encoded.get("verifier").is_none());
+    encoded["verifier"] = serde_json::to_value(key(2)).unwrap();
+    assert!(serde_json::from_value::<Graph>(encoded).is_err());
 }
 
 #[test]

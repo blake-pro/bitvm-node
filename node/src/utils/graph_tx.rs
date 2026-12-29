@@ -11,8 +11,7 @@ use bitvm_lib::keys::{OperatorMasterKey, VerifierMasterKey, WatchtowerMasterKey}
 use bitvm_lib::operator::*;
 use bitvm_lib::timelocks::default_timelock_config;
 use bitvm_lib::types::{
-    BitvmGcCircuitData, BitvmGcGraph, BitvmGcGraphParameters, BitvmGcInstanceParameters,
-    PrekickoffParameters,
+    BitvmGcGraph, BitvmGcGraphParameters, BitvmGcInstanceParameters, PrekickoffParameters,
 };
 use bitvm_lib::verifier::*;
 
@@ -229,7 +228,7 @@ pub async fn build_graph_params(
     goat_client: &GOATClient,
     instance_parameters: BitvmGcInstanceParameters,
     prekickoff_parameters: PrekickoffParameters,
-    bitvm_gc_circuit_datas: Vec<BitvmGcCircuitData>,
+    gc_manifest: bitvm_lib::stark_gc::validity_proof::Manifest,
     graph_nonce: u64,
     graph_id: Uuid,
 ) -> Result<BitvmGcGraphParameters> {
@@ -265,7 +264,7 @@ pub async fn build_graph_params(
         operator_receive_address,
         watchtower_pubkeys,
         watchtower_ack_hashlocks,
-        gc_data: bitvm_gc_circuit_datas,
+        gc_manifest,
     })
 }
 

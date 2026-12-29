@@ -29,7 +29,8 @@ use bitvm_lib::stark_gc::publication::Evidence;
 use goat::connectors::base::TaprootConnector;
 use std::collections::{HashMap, HashSet};
 
-use bitcoin::{Amount, PublicKey, Txid};
+use bitcoin::{Amount, Txid};
+use bitvm_lib::actors::Actor;
 use bitvm_lib::keys::{VerifierMasterKey, WatchtowerMasterKey};
 use bitvm_lib::operator::*;
 use bitvm_lib::types::BitvmGcGraph;
@@ -713,10 +714,6 @@ async fn kickoff_challenge_preflight(
 #[cfg(test)]
 mod challenge_entry_tests;
 
-fn local_verifier_pubkey() -> Result<PublicKey> {
-    Ok(VerifierMasterKey::new(get_bitvm_key()?).master_keypair().public_key().into())
-}
-
 /// An ACK-Connector unspent past `T5` after a watchtower challenge: NACK.
 async fn challenge_nack(
     deps: &JobDeps,
@@ -878,9 +875,8 @@ async fn disprove(deps: &JobDeps, graph: &BitvmGcGraph, complete: Txid) -> Resul
     let btc = &deps.btc_client;
     let p = &graph.publication;
     let d = p.connector_d();
-    let slot = &graph.parameters.gc_data[0];
-    if local_verifier_pubkey()? != slot.verifier_pubkey || complete != d.txid {
-        return Step::ignore("wrong verifier or Complete");
+    if deps.actor != Actor::Verifier || complete != d.txid {
+        return Step::ignore("expected a verifier and the graph's Complete");
     }
     if !tx_confirmed(btc, &complete).await? {
         return after_blocks(deps, "Complete disconnected", 1);
@@ -923,7 +919,7 @@ async fn disprove(deps: &JobDeps, graph: &BitvmGcGraph, complete: Txid) -> Resul
         (None, Evidence::PublicMismatch { acks, guest, reveal_zero: &reveals[0] })
     } else {
         let rt = StarkRuntime::get()?;
-        match rt.verify_async(slot.manifest.clone(), Some(stacks)).await {
+        match rt.verify_async(graph.parameters.gc_manifest.clone(), Some(stacks)).await {
             Ok(Some(label)) => (Some(label), Evidence::Reject(label)),
             Ok(None) => {
                 return match public {
@@ -1205,7 +1201,7 @@ async fn commit_pubin(deps: &JobDeps, graph: &BitvmGcGraph) -> Result<Step> {
 
 fn signing_context<'a>(deps: &'a JobDeps, graph: &'a BitvmGcGraph) -> Result<StarkSigning<'a>> {
     let runtime = StarkRuntime::get()?;
-    let m = &graph.parameters.gc_data[0].manifest;
+    let m = &graph.parameters.gc_manifest;
     StarkSigning::new(
         &deps.local_db,
         &runtime.store,
@@ -1342,7 +1338,7 @@ async fn prover_assert(deps: &JobDeps, graph: BitvmGcGraph) -> Result<Step> {
         // Evaluate the candidate before it is frozen: once frozen, the one-time keys
         // are bound to these bytes and a rejected assignment could not be replaced.
         let stacks = signing.candidate(&freeze, &key.secret_key().secret_bytes())?;
-        let m = graph.parameters.gc_data[0].manifest.clone();
+        let m = graph.parameters.gc_manifest.clone();
         if StarkRuntime::get()?.verify_async(m, Some(stacks)).await?.is_some() {
             alert("operator_proof_rejected");
             error!(graph_id=%id, "operator proof is rejected by the garbled verifier; not frozen");

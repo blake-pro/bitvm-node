@@ -58,9 +58,6 @@ pub enum DropReason {
     OversizedJson,
     OversizedBinary,
     BinaryFromNonVerifier,
-    /// A graph parameter endorsement from a peer outside the loaded verifier
-    /// set: verifying one costs chain reads, and only verifiers send them.
-    EndorsementFromNonVerifier,
     /// A GraphSetupAck from an unregistered sender: this node only waits for
     /// ACKs from the registered peers it delivered to.
     AckFromUnregistered,
@@ -104,7 +101,6 @@ impl DropReason {
             Self::OversizedJson => "oversized_json",
             Self::OversizedBinary => "oversized_binary",
             Self::BinaryFromNonVerifier => "binary_from_non_verifier",
-            Self::EndorsementFromNonVerifier => "endorsement_from_non_verifier",
             Self::AckFromUnregistered => "ack_from_unregistered",
             Self::ReplayedSequence => "replayed_sequence",
             Self::FutureSequence => "future_sequence",
@@ -136,7 +132,6 @@ impl DropReason {
         matches!(
             self,
             Self::UnexpectedBinaryKind
-                | Self::EndorsementFromNonVerifier
                 | Self::AckFromUnregistered
                 | Self::ForwardRate
                 | Self::ImmediateRateLimited
@@ -431,19 +426,6 @@ pub async fn evaluate_inbound_message(
     let Ok(message) = GOATMessage::deserialize_message(data).await else {
         return Ok(InboundVerdict::Drop(DropReason::Undecodable));
     };
-    // A verifier's endorsement of the graph parameters comes from the closed
-    // on-chain verifier set; once that set is loaded nobody else gets a
-    // committee node to verify one, which costs chain reads.
-    if matches!(
-        message.content,
-        GOATMessageContent::VerifierReady(_)
-            | GOATMessageContent::VerifierGraphParamsEndorsement(_)
-    ) && gates.registry.verifier_set_loaded()
-        && !gates.registry.is_verifier(source)
-    {
-        return Ok(InboundVerdict::Drop(DropReason::EndorsementFromNonVerifier));
-    }
-
     // ACKs reach the control queue that NodeInfo also needs, and each one is
     // matched against the outbox.
     if matches!(message.content, GOATMessageContent::GraphSetupAck(_)) && !class.is_registered() {

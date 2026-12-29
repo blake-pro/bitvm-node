@@ -1,5 +1,4 @@
-//! Single-verifier STARK disputes on the networks `dev` accepts. Legacy graph callers remain
-//! separate until node cutover.
+//! One public STARK circuit per graph, evaluable by any verifier.
 pub mod adapter;
 pub mod input_scheme;
 pub mod publication;
@@ -39,40 +38,31 @@ pub fn require_network(configured: Option<&str>, graph: Network) -> Result<()> {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Graph {
     network: Network,
     id: Uuid,
     operator: PublicKey,
-    verifier: PublicKey,
     circuit: Digest,
 }
 
 impl Graph {
-    /// Bind the circuit and the single distinct verifier before creating any keys.
+    /// Bind the operator's circuit to the graph ID and configured network.
     pub fn new(
         configured: Option<&str>,
         network: Network,
         id: Uuid,
         operator: PublicKey,
-        verifiers: &[PublicKey],
         circuit: Digest,
     ) -> Result<Self> {
         require_network(configured, network)?;
-        let [verifier] = verifiers else { anyhow::bail!("expected exactly one verifier") };
-        ensure!(
-            !id.is_nil()
-                && verifier.inner.x_only_public_key().0 != operator.inner.x_only_public_key().0
-                && operator.compressed
-                && verifier.compressed,
-            "invalid graph identity"
-        );
-        Ok(Self { network, id, operator, verifier: *verifier, circuit })
+        ensure!(!id.is_nil() && operator.compressed, "invalid graph identity");
+        Ok(Self { network, id, operator, circuit })
     }
 
     /// Recheck a deserialized graph against the local configuration.
     pub fn validate(&self, configured: Option<&str>) -> Result<()> {
-        Self::new(configured, self.network, self.id, self.operator, &[self.verifier], self.circuit)
-            .map(|_| ())
+        Self::new(configured, self.network, self.id, self.operator, self.circuit).map(|_| ())
     }
 
     pub fn id(&self) -> Uuid {
@@ -83,9 +73,6 @@ impl Graph {
     }
     pub fn operator(&self) -> PublicKey {
         self.operator
-    }
-    pub fn verifier(&self) -> PublicKey {
-        self.verifier
     }
     pub fn network(&self) -> Network {
         self.network

@@ -1,7 +1,4 @@
-fn admission_parameters(
-    network: bitcoin::Network,
-    verifiers: usize,
-) -> bitvm_lib::types::BitvmGcGraphParameters {
+fn admission_parameters(network: bitcoin::Network) -> bitvm_lib::types::BitvmGcGraphParameters {
     use bitcoin::{
         Address, Amount, OutPoint, PublicKey, Txid,
         hashes::Hash,
@@ -32,8 +29,7 @@ fn admission_parameters(
     let layout = Layout { version: 1, input_bits: 1408, gates: 1 };
     let id = uuid::Uuid::from_u128(2);
     let setup =
-        Setup::new(Some("regtest"), bitcoin::Network::Regtest, id, pubkey, &[key(2)], [5; 32])
-            .unwrap();
+        Setup::new(Some("regtest"), bitcoin::Network::Regtest, id, pubkey, [5; 32]).unwrap();
     let mut keys = vec![0u8; layout.chunks() * 200];
     for (i, end) in keys.chunks_mut(20).enumerate() {
         end[..8].copy_from_slice(&(i as u64).to_le_bytes());
@@ -100,11 +96,6 @@ fn admission_parameters(
         operator_receive_address: address,
         watchtower_pubkeys: vec![xonly],
         watchtower_ack_hashlocks: vec![[1; 20]],
-        gc_data: (0..verifiers)
-            .map(|i| BitvmGcCircuitData {
-                verifier_pubkey: key(i as u32 + 2),
-                manifest: manifest.clone(),
-            })
-            .collect(),
+        gc_manifest: manifest,
     }
 }

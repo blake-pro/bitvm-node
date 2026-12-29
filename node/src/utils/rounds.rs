@@ -4,7 +4,7 @@
 use crate::error::SpecialError;
 use alloy::primitives::Address as EvmAddress;
 use anyhow::{Result, anyhow, bail};
-use bitcoin::{PublicKey, XOnlyPublicKey};
+use bitcoin::PublicKey;
 use bitvm_lib::committee::*;
 use indexmap::IndexMap;
 use musig2::{PartialSignature, PubNonce};
@@ -38,9 +38,6 @@ pub struct GraphProcessDataItem {
     pub committee_evm_address: Option<EvmAddress>,
     pub endorse_signature: Vec<u8>,
     pub params_endorse_signature: Vec<u8>,
-    pub verifier_index: Option<usize>,
-    pub verifier_peer_id: Option<String>,
-    pub verifier_params_signature: Option<SchnorrSignature>,
 }
 
 pub type GraphProcessDataMap = IndexMap<PublicKey, GraphProcessDataItem>;
@@ -380,86 +377,6 @@ pub async fn get_committee_params_endorsements_for_graph(
             }
         })
         .collect::<Vec<(PublicKey, EvmAddress, Vec<u8>)>>())
-}
-
-pub async fn store_verifier_graph_params_endorsement(
-    local_db: &LocalDB,
-    instance_id: Uuid,
-    graph_id: Uuid,
-    verifier_pubkey: PublicKey,
-    verifier_index: usize,
-    verifier_peer_id: &str,
-    signature: SchnorrSignature,
-) -> Result<()> {
-    let mut storage_processor = local_db.acquire().await?;
-    let (is_endorsed, mut process_data) =
-        find_pegin_graph_process_data(&mut storage_processor, graph_id).await?;
-    for (key, item) in &process_data {
-        if let Some(peer) = &item.verifier_peer_id
-            && ((*key == verifier_pubkey && peer != verifier_peer_id)
-                || (*key != verifier_pubkey
-                    && (peer == verifier_peer_id
-                        || XOnlyPublicKey::from(*key) == XOnlyPublicKey::from(verifier_pubkey))))
-        {
-            bail!(SpecialError::InvalidGraph("conflicting verifier peer/key binding".into()));
-        }
-    }
-    if let Some(existing_index) = process_data.get(&verifier_pubkey).and_then(|v| v.verifier_index)
-        && existing_index != verifier_index
-    {
-        bail!(SpecialError::InvalidGraph(format!(
-            "verifier params endorsement index changed for graph {graph_id} and verifier {verifier_pubkey}"
-        )));
-    }
-    if let Some(existing_signature) =
-        process_data.get(&verifier_pubkey).and_then(|v| v.verifier_params_signature.as_ref())
-        && existing_signature != &signature
-    {
-        bail!(SpecialError::InvalidGraph(format!(
-            "verifier params endorsement signature changed for graph {graph_id} and verifier {verifier_pubkey}"
-        )));
-    }
-    process_data
-        .entry(verifier_pubkey)
-        .and_modify(|v| {
-            v.verifier_index = Some(verifier_index);
-            v.verifier_peer_id = Some(verifier_peer_id.to_owned());
-            v.verifier_params_signature = Some(signature);
-        })
-        .or_insert_with(|| GraphProcessDataItem {
-            verifier_index: Some(verifier_index),
-            verifier_peer_id: Some(verifier_peer_id.to_owned()),
-            verifier_params_signature: Some(signature),
-            ..Default::default()
-        });
-    upsert_pegin_graph_process_data(
-        &mut storage_processor,
-        graph_id,
-        instance_id,
-        is_endorsed,
-        &process_data,
-    )
-    .await?;
-    Ok(())
-}
-
-pub async fn get_verifier_graph_params_endorsements_for_graph(
-    local_db: &LocalDB,
-    _instance_id: Uuid,
-    graph_id: Uuid,
-) -> Result<Vec<(PublicKey, usize, String, SchnorrSignature)>> {
-    let mut storage_processor = local_db.acquire().await?;
-    let (_is_endorsed, process_data) =
-        find_pegin_graph_process_data(&mut storage_processor, graph_id).await?;
-    Ok(process_data
-        .iter()
-        .filter_map(|(k, v)| {
-            v.verifier_index
-                .zip(v.verifier_params_signature.as_ref())
-                .zip(v.verifier_peer_id.as_ref())
-                .map(|((index, signature), peer)| (*k, index, peer.clone(), *signature))
-        })
-        .collect())
 }
 
 pub async fn mark_graph_as_endorsed(

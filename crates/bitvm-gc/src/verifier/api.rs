@@ -235,7 +235,7 @@ pub fn public_mismatch(
     }
     // D leaf 2 reads only the public chunks, the top of Reveal 0's first stack.
     // Parse the same slice, so nothing in the proof chunks can hide a mismatch.
-    let layout = &graph.parameters.gc_data[0].manifest.statement.layout;
+    let layout = &graph.parameters.gc_manifest.statement.layout;
     layout.validate()?;
     let start = first
         .len()

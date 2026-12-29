@@ -333,7 +333,7 @@ impl Harness {
         use crate::aggregates::graph::GRAPH_KIND;
         let mut storage = self.db.acquire().await.unwrap();
         storage.upsert_pending_graph_init(&instance_id, "operator", &graph_id).await.unwrap();
-        let outbox_id = format!("graph:{graph_id}:InitGraph");
+        let outbox_id = format!("graph:{graph_id}:CreateGraph");
         storage
             .insert_engine_outbox_message(
                 &NewEngineOutboxMessage {
@@ -341,7 +341,7 @@ impl Harness {
                     aggregate_kind: GRAPH_KIND.to_string(),
                     aggregate_id: graph_id.to_string(),
                     phase_ref: "Setup".to_string(),
-                    kind: "InitGraph".to_string(),
+                    kind: "CreateGraph".to_string(),
                     topic: "topic".to_string(),
                     payload: b"init".to_vec(),
                     ack_set: None,

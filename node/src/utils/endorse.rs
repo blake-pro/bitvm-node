@@ -5,12 +5,9 @@ use alloy::primitives::{Address as EvmAddress, Signature as EvmSignature};
 use alloy::signers::Signer;
 use alloy::signers::local::PrivateKeySigner;
 use anyhow::{Result, anyhow};
-use bitcoin::key::Keypair;
-use bitcoin::{PublicKey, Txid, XOnlyPublicKey};
-use bitvm_lib::types::{BitvmGcGraph, SimplifiedBitvmGcGraph};
+use bitcoin::{PublicKey, Txid};
+use bitvm_lib::types::BitvmGcGraph;
 use client::goat_chain::GOATClient;
-use secp256k1::schnorr::Signature as SchnorrSignature;
-use secp256k1::{Message as SecpMessage, SECP256K1};
 use std::str::FromStr;
 
 use uuid::Uuid;
@@ -112,29 +109,6 @@ pub fn verify_graph_params_endorsement(
     sig.recover_address_from_prehash(&params_hash.into())
         .map(|addr| &addr == evm_address)
         .map_err(|e| e.into())
-}
-
-pub fn sign_verifier_graph_params(
-    verifier_keypair: Keypair,
-    graph: &SimplifiedBitvmGcGraph,
-) -> Result<SchnorrSignature> {
-    let params_hash = graph.canonical_graph_params_hash()?;
-    Ok(SECP256K1.sign_schnorr(&SecpMessage::from_digest(params_hash), &verifier_keypair))
-}
-
-pub fn verify_verifier_graph_params_endorsement(
-    verifier_pubkey: &PublicKey,
-    graph: &SimplifiedBitvmGcGraph,
-    signature: &SchnorrSignature,
-) -> Result<bool> {
-    let params_hash = graph.canonical_graph_params_hash()?;
-    Ok(SECP256K1
-        .verify_schnorr(
-            signature,
-            &SecpMessage::from_digest(params_hash),
-            &XOnlyPublicKey::from(*verifier_pubkey),
-        )
-        .is_ok())
 }
 
 #[cfg(test)]

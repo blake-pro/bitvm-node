@@ -147,10 +147,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .with_env_filter(EnvFilter::from_default_env())
         .try_init();
     env::stark_network()?;
-    let min_required_verifier = env::get_min_required_verifier()?;
-    if min_required_verifier != 1 {
-        return Err(anyhow::anyhow!("M=1 requires MIN_REQUIRED_VERIFIER=1").into());
-    }
 
     let is_publisher = actor == Actor::Publisher || actor == Actor::All;
     let sequencer_set_monitor_start_cosmos_block =
@@ -274,7 +270,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
         version = env!("CARGO_PKG_VERSION"),
         rpc_addr = %opt.rpc_addr,
         metrics_addr = opt.metrics_addr.as_deref().unwrap_or("disabled"),
-        min_required_verifier,
         btc_chain_url = get_btc_url_from_env().unwrap_or_default(),
         goat_chain_url = %env::get_goat_url_from_env(),
         gateway_graph_url = env::get_goat_gateway_the_graph_urls_from_env(),
