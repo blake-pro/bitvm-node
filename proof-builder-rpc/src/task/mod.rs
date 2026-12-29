@@ -1582,9 +1582,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_add_watchtower_task() {
-        let db_path = std::env::var("TEST_DB")
-            .unwrap_or("sqlite:/tmp/.bitvm-node-sd.db?mode=rwc".to_string());
-        let local_db = create_local_db(&db_path).await;
+        let local_db = create_local_db("sqlite::memory:").await;
         let instance_id = Uuid::from_str("00112233445566778899aabbccddeeff").unwrap();
         let graph_id = Uuid::from_str("00112233445566778899aabbccddeeff").unwrap();
         let public_key =
@@ -1592,7 +1590,7 @@ mod tests {
         let challenge_init_txid =
             "7f7b4344adb1b8937ddb7124e4f8bba80ee9adf5e8119de76ca8736816bda246".to_string();
         let number = 9511055;
-        add_watchtower_task(
+        let inserted = add_watchtower_task(
             &local_db,
             instance_id,
             graph_id,
@@ -1602,14 +1600,12 @@ mod tests {
         )
         .await
         .unwrap();
+        assert!(inserted);
     }
 
     #[tokio::test]
     async fn test_add_operator_proof() {
-        tracing_subscriber::fmt::init();
-        let db_path =
-            std::env::var("TEST_DB").unwrap_or("sqlite:.bitvm-node-sd.db?mode=rwc".to_string());
-        let local_db = create_local_db(&db_path).await;
+        let local_db = create_local_db("sqlite::memory:").await;
         let instance_id = Uuid::from_str("00112233445566778899aabbccddeeff").unwrap();
         let graph_id = Uuid::from_str("00112233445566778899aabbccddeeff").unwrap();
         let number = 9511055;
@@ -1637,7 +1633,9 @@ mod tests {
             watchtower_challenge_init_txid,
             watchtower_challenge_pubkeys,
         };
-        add_operator_task(&local_db, instance_id, graph_id, &input).await.unwrap();
+        let affected_rows =
+            add_operator_task(&local_db, instance_id, graph_id, &input).await.unwrap();
+        assert_eq!(affected_rows, 1);
 
         //use crate::task::read_watchtower_challenge_details;
         //let is_watchtower = false;
