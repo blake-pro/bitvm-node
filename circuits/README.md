@@ -34,7 +34,6 @@ Header-chain guest. Build the Commit-chain binary first so its ProgramId can be
 pinned in the Watchtower and Operator guests.
 
 ```bash
-git submodule update --init third_party/bitvm-gc
 source ~/.zkm-toolchain/env
 export BITCOIN_NETWORK=testnet4
 # Phase 1 PoC only. Recursive key admission has not been independently validated.

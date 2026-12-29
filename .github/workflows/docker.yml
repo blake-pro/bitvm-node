@@ -22,7 +22,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
-      - run: git submodule update --init third_party/bitvm-gc
 
       - name: Install Ziren toolchain
         uses: ./.github/actions/install-ziren
