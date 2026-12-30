@@ -156,10 +156,10 @@ async fn record_node_info(ctx: &ControlContext<'_>, node_info: &NodeInfo) -> Res
     // A self-declared committee node is a candidate for the registry's
     // committee lookup (within its budget); a durable message never is.
     if node_info.actor == Actor::Committee.to_string() {
-        crate::p2p_admission::refresh_registry_in_background(
+        crate::p2p_admission::refresh_committee_candidate_in_background(
             ctx.local_db,
             ctx.goat_client,
-            Some(ctx.from_peer_id),
+            ctx.from_peer_id,
         );
     }
     Ok(())

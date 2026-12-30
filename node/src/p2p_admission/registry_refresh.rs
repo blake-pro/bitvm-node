@@ -183,47 +183,13 @@ pub fn refresh_neighbour_in_background(
     }
 }
 
-/// Schedule due verifier-set and candidate committee lookups without waiting.
-/// Durable messages do not trigger these lookups.
-pub fn refresh_registry_in_background(
+/// Check a self-declared committee peer within the discovery budget.
+pub fn refresh_committee_candidate_in_background(
     local_db: &LocalDB,
     goat_client: &Arc<GOATClient>,
-    peer: Option<PeerId>,
+    peer: PeerId,
 ) {
-    let registry = peer_registry();
-    let plan = registry.plan_refresh(peer.as_ref(), Instant::now());
-    if plan.verifier_set {
-        let goat_client = goat_client.clone();
-        tokio::spawn(async move {
-            let fetched = match tokio::time::timeout(
-                REGISTRY_RPC_TIMEOUT,
-                goat_client.committee_mana_get_verifiers(),
-            )
-            .await
-            {
-                Ok(Ok(verifiers)) => Some(verifiers),
-                Ok(Err(error)) => {
-                    tracing::warn!(
-                        event = "p2p_admission",
-                        outcome = "verifier_set_refresh_failed",
-                        error = %error,
-                        "failed to refresh the registered verifier set; keeping the previous one"
-                    );
-                    None
-                }
-                Err(_) => {
-                    tracing::warn!(
-                        event = "p2p_admission",
-                        outcome = "verifier_set_refresh_timeout",
-                        "timed out refreshing the registered verifier set; keeping the previous one"
-                    );
-                    None
-                }
-            };
-            registry.record_verifier_set(fetched, Instant::now());
-        });
-    }
-    if let Some(peer) = peer.filter(|_| plan.committee_peer) {
+    if peer_registry().plan_candidate_lookup(&peer, Instant::now()) {
         spawn_committee_lookup(local_db, goat_client, peer);
     }
 }
@@ -232,7 +198,6 @@ pub fn refresh_registry_in_background(
 pub fn refresh_due_registrations_in_background(local_db: &LocalDB, goat_client: &Arc<GOATClient>) {
     let registry = peer_registry();
     let now = Instant::now();
-    refresh_registry_in_background(local_db, goat_client, None);
     for peer in registry.plan_due_committee_refreshes(now) {
         spawn_committee_lookup(local_db, goat_client, peer);
     }

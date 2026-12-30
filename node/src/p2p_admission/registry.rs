@@ -1,6 +1,4 @@
-//! The peer registry: which peers are committee members, verifiers or
-//! operators on chain, with the budgets of the lookups that keep it current.
-//! Verifier registration controls P2P admission independently of the Challenger role.
+//! Cached committee membership and staked operator bindings for P2P admission.
 
 use anyhow::Result;
 use libp2p::PeerId;
@@ -9,10 +7,8 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use strum::{Display, EnumString};
 
-/// How admission classifies the author of a message: a committee member
-/// registered by peer id on chain, a verifier (on-chain peer id registry) or
-/// an operator (staked master key bound to the peer id by a NodeInfo binding
-/// proof), or anyone else. Rate limits and the storage quota are per class.
+/// Rate limits and storage quotas distinguish on-chain committee peers,
+/// peers bound to a staked operator key, and everyone else.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Display, EnumString)]
 pub enum SenderClass {
     Committee,
@@ -27,8 +23,6 @@ impl SenderClass {
     }
 }
 
-const VERIFIER_SET_REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
-pub(super) const VERIFIER_SET_RETRY_INTERVAL: Duration = Duration::from_secs(30);
 pub(super) const COMMITTEE_POSITIVE_TTL: Duration = Duration::from_secs(10 * 60);
 pub(super) const COMMITTEE_NEGATIVE_TTL: Duration = Duration::from_secs(2 * 60);
 /// Maximum stale age for retaining a registered classification during refresh.
@@ -116,10 +110,6 @@ impl OperatorBinding {
 
 #[derive(Debug, Default)]
 struct RegistryState {
-    verifiers: HashSet<Vec<u8>>,
-    verifiers_fetched_at: Option<Instant>,
-    verifiers_attempted_at: Option<Instant>,
-    verifiers_in_flight: bool,
     committee: HashMap<PeerId, CommitteeEntry>,
     committee_in_flight: HashSet<PeerId>,
     /// Operator bindings keyed by the peer that proved them.
@@ -174,28 +164,6 @@ enum LookupBudget {
 }
 
 impl RegistryState {
-    /// Claim the verifier set refresh if it is due. The caller must fetch it and
-    /// call `record_verifier_set`, or it stays marked as in flight.
-    fn claim_verifier_set_refresh(&mut self, now: Instant) -> bool {
-        let due = match (self.verifiers_fetched_at, self.verifiers_attempted_at) {
-            (_, Some(attempted_at))
-                if now.saturating_duration_since(attempted_at) < VERIFIER_SET_RETRY_INTERVAL =>
-            {
-                false
-            }
-            (Some(fetched_at), _) => {
-                now.saturating_duration_since(fetched_at) >= VERIFIER_SET_REFRESH_INTERVAL
-            }
-            (None, _) => true,
-        };
-        if !due || self.verifiers_in_flight {
-            return false;
-        }
-        self.verifiers_in_flight = true;
-        self.verifiers_attempted_at = Some(now);
-        true
-    }
-
     /// Claim a committee lookup for `peer` if one is due and a slot is free. The
     /// caller must resolve it with `record_committee_peer`.
     fn claim_committee_lookup(
@@ -204,7 +172,7 @@ impl RegistryState {
         budget: LookupBudget,
         now: Instant,
     ) -> bool {
-        if self.verifiers.contains(&peer.to_bytes()) || self.committee_in_flight.contains(peer) {
+        if self.committee_in_flight.contains(peer) {
             return false;
         }
         let known_registered = match self.committee.get(peer) {
@@ -292,14 +260,6 @@ pub enum TrustedBindingConflict {
     KeyBoundToAnotherPeer(PeerId),
 }
 
-/// What the caller should fetch from the chain, decided under the cache lock so
-/// concurrent messages from one peer start a single lookup.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct RefreshPlan {
-    pub verifier_set: bool,
-    pub committee_peer: bool,
-}
-
 /// Cached chain registration; misses are Unregistered and trigger background lookups.
 #[derive(Debug, Default)]
 pub struct PeerRegistry {
@@ -311,17 +271,11 @@ impl PeerRegistry {
         self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    pub fn is_verifier(&self, peer: &PeerId) -> bool {
-        self.lock().verifiers.contains(&peer.to_bytes())
-    }
-
     pub fn sender_class(&self, peer: &PeerId, now: Instant) -> SenderClass {
         let state = self.lock();
         if state.committee.get(peer).is_some_and(|entry| entry.is_registered(now)) {
             SenderClass::Committee
-        } else if state.verifiers.contains(&peer.to_bytes())
-            || state.operators.get(peer).is_some_and(|binding| binding.is_registered(now))
-        {
+        } else if state.operators.get(peer).is_some_and(|binding| binding.is_registered(now)) {
             SenderClass::Registered
         } else {
             SenderClass::Unregistered
@@ -558,31 +512,15 @@ impl PeerRegistry {
         claimed
     }
 
-    /// Claim the lookups that are due. Whatever is claimed must be resolved with
-    /// the matching `record_*` call, or it stays marked as in flight.
-    pub fn plan_refresh(&self, peer: Option<&PeerId>, now: Instant) -> RefreshPlan {
-        let mut state = self.lock();
-        RefreshPlan {
-            verifier_set: state.claim_verifier_set_refresh(now),
-            committee_peer: peer.is_some_and(|peer| {
-                state.claim_committee_lookup(peer, LookupBudget::Candidate, now)
-            }),
-        }
-    }
-
-    /// Claim only a candidate's committee lookup, using the discovery budget;
-    /// the verifier set is left to [`refresh_registry_in_background`](super::registry_refresh::refresh_registry_in_background).
+    /// Reserve a committee lookup for a self-declared candidate within the discovery budget.
     pub fn plan_candidate_lookup(&self, peer: &PeerId, now: Instant) -> bool {
         self.lock().claim_committee_lookup(peer, LookupBudget::Candidate, now)
     }
 
-    /// Whether the registry has never classified `peer`: no committee verdict,
-    /// not in the verifier set and no operator binding.
+    /// Whether the registry has neither a committee verdict nor an operator binding for this peer.
     pub fn is_unclassified(&self, peer: &PeerId) -> bool {
         let state = self.lock();
-        !state.committee.contains_key(peer)
-            && !state.verifiers.contains(&peer.to_bytes())
-            && !state.operators.contains_key(peer)
+        !state.committee.contains_key(peer) && !state.operators.contains_key(peer)
     }
 
     /// Claim only the neighbour's committee lookup, using the neighbour budget.
@@ -593,16 +531,6 @@ impl PeerRegistry {
     /// Claim refused-peer lookups using their separate budget.
     pub fn plan_refused_peer_lookup(&self, peer: &PeerId, now: Instant) -> bool {
         self.lock().claim_committee_lookup(peer, LookupBudget::Refused, now)
-    }
-
-    pub fn record_verifier_set(&self, verifiers: Option<Vec<Vec<u8>>>, now: Instant) {
-        let mut state = self.lock();
-        state.verifiers_in_flight = false;
-        // Retain the previous verifier set on fetch failure.
-        if let Some(verifiers) = verifiers {
-            state.verifiers = verifiers.into_iter().collect();
-            state.verifiers_fetched_at = Some(now);
-        }
     }
 
     /// Record a committee lookup. Returns the definite verdict, for the caller

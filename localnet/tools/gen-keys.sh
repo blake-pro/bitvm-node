@@ -120,7 +120,7 @@ for role, want_btc, want_peer, want_goat in ROLES:
         peer_key, peer_id, peer_bytes, ed_pub = libp2p_peer_key(bytes.fromhex(pseed))
         entry["PEER_KEY"] = peer_key
         entry["peer_id"] = peer_id
-        entry["peer_id_bytes"] = peer_bytes             # CommitteeManagement.registerPeerId / isVerifier
+        entry["peer_id_bytes"] = peer_bytes
         entry["peer_ed25519_pubkey"] = "0x" + ed_pub
         assert peer_id_to_bytes(peer_id) == peer_bytes
     if want_goat:

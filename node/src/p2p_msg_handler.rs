@@ -165,9 +165,7 @@ impl WorkerControl {
 }
 
 impl BitvmNodeProcessor {
-    /// Start the control worker and the admission maintenance task. Called at
-    /// boot so maintenance (verifier-set retries, registry refreshes, drop
-    /// summaries) runs before the first gossip message arrives.
+    /// Start control and admission maintenance at boot, before gossip arrives.
     pub fn start(&self, publisher: NetworkPublisher) {
         self.worker.get_or_init(|| self.spawn_worker(publisher));
     }
@@ -1233,6 +1231,52 @@ mod tests {
             .unwrap();
     }
 
+    async fn assert_unregistered_graph_pull(
+        db: &store::localdb::LocalDB,
+        relay: PeerId,
+        challenger: PeerId,
+        network: super::NetworkPublisher,
+    ) {
+        let registry = crate::p2p_admission::peer_registry();
+        assert_eq!(
+            registry.sender_class(&challenger, std::time::Instant::now()),
+            crate::p2p_admission::SenderClass::Unregistered,
+        );
+        let (instance_id, graph_id) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let raw = serde_json::json!({ "committee_pre_signed": true }).to_string();
+        let mut store = db.acquire().await.unwrap();
+        store
+            .upsert_graph_definition(&store::Graph {
+                graph_id,
+                instance_id,
+                status: store::GraphStatus::OperatorPresigned.to_string(),
+                definition_hash: "definition".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        store
+            .upsert_graph_raw_data(
+                instance_id,
+                store::GraphRawData {
+                    graph_id,
+                    raw_data: raw.clone(),
+                    created_at: 0,
+                    updated_at: 0,
+                },
+                "definition",
+            )
+            .await
+            .unwrap();
+        drop(store);
+
+        let response = network
+            .request_graph(relay, super::GetGraphRequest::by_id(instance_id, graph_id, true))
+            .await
+            .unwrap();
+        assert_eq!(response, super::GetGraphResponse::found(instance_id, graph_id, raw));
+    }
+
     async fn relay_scenario() {
         use crate::middleware::behaviour::MAX_GOSSIPSUB_TRANSMIT_SIZE;
 
@@ -1281,8 +1325,9 @@ mod tests {
             &mut Registry::default(),
         )
         .unwrap();
+        let (challenger_key, challenger_peer) = gen_local_key().unwrap();
         let mut recorder_manager = BitvmNetworkManager::new(
-            swarm_config(gen_local_key().unwrap().0, 0, vec![bootnode]),
+            swarm_config(challenger_key, 0, vec![bootnode]),
             &mut Registry::default(),
         )
         .unwrap();
@@ -1290,6 +1335,7 @@ mod tests {
         tokio::spawn(async move {
             publisher_manager.run(Actor::Operator, publisher, publisher_cancel).await.unwrap();
         });
+        let challenger = recorder_manager.publisher();
         let (recorder, recorder_cancel) = (Recorder { received: received.clone() }, cancel.clone());
         tokio::spawn(async move {
             recorder_manager.run(Actor::Challenger, recorder, recorder_cancel).await.unwrap();
@@ -1328,11 +1374,19 @@ mod tests {
             })
             .await;
 
+            assert_unregistered_graph_pull(
+                &relay_db,
+                relay_peer_id.parse().unwrap(),
+                challenger_peer.parse().unwrap(),
+                challenger,
+            )
+            .await;
+
             let oversized_json = vec![b'{'; crate::env::DEFAULT_P2P_MAX_JSON_MESSAGE_BYTES + 1];
             let undecodable = b"not a protocol message".to_vec();
-            let mut binary_from_non_verifier = b"GOATBIN1".to_vec();
-            binary_from_non_verifier.resize(MAX_GOSSIPSUB_TRANSMIT_SIZE / 4, 0);
-            let junk = [oversized_json, undecodable, binary_from_non_verifier];
+            let mut binary_envelope = b"GOATBIN1".to_vec();
+            binary_envelope.resize(MAX_GOSSIPSUB_TRANSMIT_SIZE / 4, 0);
+            let junk = [oversized_json, undecodable, binary_envelope];
             // Wait for the sentinel after all preceding messages have been processed.
             queue.lock().unwrap().extend(junk.iter().cloned().chain([sentinel.clone()]));
             wait_until("the relay forwarded the sentinel", || {

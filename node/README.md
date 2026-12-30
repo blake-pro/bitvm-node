@@ -40,7 +40,8 @@ in configuration, message payloads and node queries. The role topic is now
 The Operator sends `CreateGraph` directly to the Committee for presigning.
 Setup requires no online Challenger. Any Challenger can receive `GraphFinalize`
 or fetch the finalized graph later, validate it, and challenge an eligible
-kickoff or disprove an invalid assertion.
+kickoff or disprove an invalid assertion. Challengers can use the public P2P
+connection and graph-fetch quotas without registering on GOAT.
 
 The Committee (including the Relayer) rebuilds transactions from the signed
 graph parameters, including the first Reveal shard's public keys and the

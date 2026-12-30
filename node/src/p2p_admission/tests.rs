@@ -3,7 +3,7 @@ use super::registry::{
     COMMITTEE_DISCOVERY_LOOKUPS_PER_MINUTE, COMMITTEE_MAX_IN_FLIGHT_LOOKUPS,
     COMMITTEE_MAX_UNKNOWN_IN_FLIGHT, COMMITTEE_NEGATIVE_TTL, COMMITTEE_POSITIVE_TTL,
     COMMITTEE_STALE_LIMIT, OPERATOR_DISCOVERY_LOOKUPS_PER_MINUTE, OPERATOR_STAKE_STALE_LIMIT,
-    OPERATOR_STAKE_TTL, REFUSED_PEER_LOOKUPS_PER_MINUTE, VERIFIER_SET_RETRY_INTERVAL,
+    OPERATOR_STAKE_TTL, REFUSED_PEER_LOOKUPS_PER_MINUTE,
 };
 use super::registry_refresh::{REGISTERED_KIND_COMMITTEE, REGISTERED_KIND_OPERATOR};
 use super::replay::{
@@ -124,17 +124,16 @@ async fn durable_bytes() -> Vec<u8> {
 }
 
 #[test]
-fn envelope_limits_depend_on_the_encoding_and_the_sender() {
+fn envelope_limits_depend_on_the_encoding() {
     let json = vec![b'{'; 1025];
-    assert_eq!(check_envelope(&json, true, &SMALL), Err(DropReason::OversizedJson));
-    assert_eq!(check_envelope(&json[..1024], false, &SMALL), Ok(()));
+    assert_eq!(check_envelope(&json, &SMALL), Err(DropReason::OversizedJson));
+    assert_eq!(check_envelope(&json[..1024], &SMALL), Ok(()));
 
     let mut binary = b"GOATBIN1".to_vec();
     binary.resize(2048, 0);
-    assert_eq!(check_envelope(&binary, false, &SMALL), Err(DropReason::BinaryFromNonVerifier));
-    assert_eq!(check_envelope(&binary, true, &SMALL), Err(DropReason::UnexpectedBinaryKind));
+    assert_eq!(check_envelope(&binary, &SMALL), Err(DropReason::UnexpectedBinaryKind));
     binary.resize(4097, 0);
-    assert_eq!(check_envelope(&binary, true, &SMALL), Err(DropReason::OversizedBinary));
+    assert_eq!(check_envelope(&binary, &SMALL), Err(DropReason::OversizedBinary));
 }
 
 #[tokio::test]
@@ -145,11 +144,8 @@ async fn stark_setup_uses_bounded_json_and_rejects_binary() {
     let limits = InboundLimits::with_inbox_bytes(2 << 20, 2 << 30);
     assert_eq!(limits.max_binary_bytes, 16 << 20);
     assert!(bytes.len() < 1024);
-    assert_eq!(check_envelope(&bytes, true, &limits), Ok(()));
-    assert_eq!(
-        check_envelope(&vec![b'{'; (2 << 20) + 1], true, &limits),
-        Err(DropReason::OversizedJson)
-    );
+    assert_eq!(check_envelope(&bytes, &limits), Ok(()));
+    assert_eq!(check_envelope(&vec![b'{'; (2 << 20) + 1], &limits), Err(DropReason::OversizedJson));
     assert!(GOATMessage::deserialize_message(b"GOATBIN1").await.is_err());
 }
 
@@ -192,42 +188,21 @@ fn derived_quotas_nest_inside_the_global_ceiling() {
 fn registry_classifies_from_cache_and_never_blocks() {
     let registry = PeerRegistry::default();
     let now = Instant::now();
-    let (verifier, member, stranger) = (PeerId::random(), PeerId::random(), PeerId::random());
+    let (member, stranger) = (PeerId::random(), PeerId::random());
 
     // Nothing is known yet: everyone is unregistered, and lookups are due.
     assert_eq!(registry.sender_class(&member, now), SenderClass::Unregistered);
-    assert_eq!(
-        registry.plan_refresh(Some(&member), now),
-        RefreshPlan { verifier_set: true, committee_peer: true }
-    );
-    assert_eq!(
-        registry.plan_refresh(Some(&member), now),
-        RefreshPlan::default(),
-        "a lookup already in flight is not started twice"
-    );
+    assert!(registry.plan_candidate_lookup(&member, now));
+    assert!(!registry.plan_candidate_lookup(&member, now), "lookup already in flight");
 
-    registry.record_verifier_set(Some(vec![verifier.to_bytes()]), now);
     registry.record_committee_peer(&member, Some(true), now);
-    assert!(registry.is_verifier(&verifier));
-    assert_eq!(registry.sender_class(&verifier, now), SenderClass::Registered);
     assert_eq!(registry.sender_class(&member, now), SenderClass::Committee);
     assert!(registry.is_committee(&member, now));
-    assert!(!registry.is_committee(&verifier, now), "registered, but not the committee");
     assert_eq!(registry.sender_class(&stranger, now), SenderClass::Unregistered);
-    assert_eq!(
-        registry.plan_refresh(Some(&verifier), now),
-        RefreshPlan::default(),
-        "a verifier needs no committee lookup"
-    );
-
     // Past its TTL the member is re-validated but keeps its class meanwhile.
-    // The verifier set has aged out by then as well.
     let later = now + COMMITTEE_POSITIVE_TTL;
     assert_eq!(registry.sender_class(&member, later), SenderClass::Committee);
-    assert_eq!(
-        registry.plan_refresh(Some(&member), later),
-        RefreshPlan { verifier_set: true, committee_peer: true }
-    );
+    assert!(registry.plan_candidate_lookup(&member, later));
     registry.record_committee_peer(&member, None, later);
     assert_eq!(
         registry.sender_class(&member, later),
@@ -239,20 +214,12 @@ fn registry_classifies_from_cache_and_never_blocks() {
         SenderClass::Unregistered,
         "but it is not trusted forever"
     );
-
-    // A failed verifier refresh keeps the previous set and is retried soon,
-    // but not on every message.
-    registry.record_verifier_set(None, later);
-    assert!(registry.is_verifier(&verifier));
-    assert!(!registry.plan_refresh(None, later + Duration::from_secs(1)).verifier_set);
-    assert!(registry.plan_refresh(None, later + VERIFIER_SET_RETRY_INTERVAL).verifier_set);
 }
 
 #[test]
 fn unknown_identities_cannot_starve_revalidation_of_known_members() {
     let registry = PeerRegistry::default();
     let now = Instant::now();
-    registry.record_verifier_set(Some(vec![]), now);
     let member = PeerId::random();
     registry.record_committee_peer(&member, Some(true), now);
 
@@ -260,14 +227,14 @@ fn unknown_identities_cannot_starve_revalidation_of_known_members() {
     let mut started = 0;
     for _ in 0..(COMMITTEE_DISCOVERY_LOOKUPS_PER_MINUTE * 2) {
         let stranger = PeerId::random();
-        if registry.plan_refresh(Some(&stranger), later).committee_peer {
+        if registry.plan_candidate_lookup(&stranger, later) {
             started += 1;
             registry.record_committee_peer(&stranger, Some(false), later);
         }
     }
     assert_eq!(started, COMMITTEE_DISCOVERY_LOOKUPS_PER_MINUTE);
     assert!(
-        registry.plan_refresh(Some(&member), later).committee_peer,
+        registry.plan_candidate_lookup(&member, later),
         "re-validating a registered peer is not charged to the discovery budget"
     );
 }
@@ -278,14 +245,13 @@ fn unknown_identities_cannot_starve_revalidation_of_known_members() {
 fn known_member_recheck_survives_saturated_unknown_lookups() {
     let registry = PeerRegistry::default();
     let now = Instant::now();
-    registry.record_verifier_set(Some(vec![]), now);
     let member = PeerId::random();
     registry.record_committee_peer(&member, Some(true), now);
 
     // Fill and hold the unknown-lookup slots (do not resolve them).
     let mut unknown_in_flight = 0;
     for _ in 0..COMMITTEE_MAX_IN_FLIGHT_LOOKUPS * 2 {
-        if registry.plan_refresh(Some(&PeerId::random()), now).committee_peer {
+        if registry.plan_candidate_lookup(&PeerId::random(), now) {
             unknown_in_flight += 1;
         }
     }
@@ -295,7 +261,7 @@ fn known_member_recheck_survives_saturated_unknown_lookups() {
     );
     let later = now + COMMITTEE_POSITIVE_TTL;
     assert!(
-        registry.plan_refresh(Some(&member), later).committee_peer,
+        registry.plan_candidate_lookup(&member, later),
         "a known member re-check uses a reserved slot despite the unknown flood"
     );
 }
@@ -597,7 +563,6 @@ fn reannounced_operator_binding_keeps_its_stake_verdict() {
 fn operator_binding_flood_spends_only_the_operator_discovery_budget() {
     let registry = PeerRegistry::default();
     let now = Instant::now();
-    registry.record_verifier_set(Some(vec![]), now);
     let operator = PeerId::random();
     let real = key(0);
     registry.observe_operator_binding(&operator, &real, 1);
@@ -617,7 +582,7 @@ fn operator_binding_flood_spends_only_the_operator_discovery_budget() {
     assert_eq!(started + 1, OPERATOR_DISCOVERY_LOOKUPS_PER_MINUTE);
 
     assert!(
-        registry.plan_refresh(Some(&PeerId::random()), now).committee_peer,
+        registry.plan_candidate_lookup(&PeerId::random(), now),
         "committee discovery has its own budget"
     );
     let due = registry.plan_due_operator_refreshes(now + OPERATOR_STAKE_TTL);
@@ -641,10 +606,9 @@ fn seeded_registrations_are_trusted_and_revalidated_as_known() {
     assert_eq!(registry.sender_class(&operator, now), SenderClass::Registered);
 
     // Spend both discovery budgets on strangers.
-    registry.record_verifier_set(Some(vec![]), now);
     for index in 0..(COMMITTEE_DISCOVERY_LOOKUPS_PER_MINUTE * 2) {
         let stranger = PeerId::random();
-        if registry.plan_refresh(Some(&stranger), now).committee_peer {
+        if registry.plan_candidate_lookup(&stranger, now) {
             registry.record_committee_peer(&stranger, Some(false), now);
         }
         let sybil_key = key(index + 1);
@@ -757,7 +721,7 @@ async fn cached_class_totals_count_admissions_immediately() {
 }
 
 #[tokio::test]
-async fn binary_envelope_is_reserved_for_gen_circuits_from_verifiers() {
+async fn binary_envelopes_are_rejected_for_every_sender() {
     let local_db = store::create_local_db("sqlite::memory:").await;
     let gates = TestGates::new(PeerRateLimiter::new(10.0, 1.0, 16));
     let now = Instant::now();
@@ -770,9 +734,9 @@ async fn binary_envelope_is_reserved_for_gen_circuits_from_verifiers() {
     wrapped.extend(bincode::serialize(&message).unwrap());
 
     let verdict = gates.evaluate(&local_db, &SMALL, &source, 1, &wrapped, now).await;
-    assert!(matches!(verdict, InboundVerdict::Drop(DropReason::BinaryFromNonVerifier)));
 
-    gates.registry.record_verifier_set(Some(vec![source.to_bytes()]), now);
+    assert!(matches!(verdict, InboundVerdict::Drop(DropReason::UnexpectedBinaryKind)));
+    gates.registry.record_committee_peer(&source, Some(true), now);
     let verdict = gates.evaluate(&local_db, &SMALL, &source, 2, &wrapped, now).await;
     assert!(matches!(verdict, InboundVerdict::Drop(DropReason::UnexpectedBinaryKind)));
 }
@@ -1087,7 +1051,6 @@ fn direct_peer_is_banned_at_the_strike_limit_and_released_later() {
         DropReason::DirectPeerRate,
         // The JSON ceiling is configurable, so nodes may disagree on it.
         DropReason::OversizedJson,
-        DropReason::BinaryFromNonVerifier,
     ] {
         assert!(!local.blames_direct_peer(), "{local:?} depends on this node");
     }
@@ -1264,15 +1227,14 @@ async fn durable_messages_from_unregistered_authors_are_relayed_not_stored() {
 fn neighbour_lookups_have_their_own_budget() {
     let registry = PeerRegistry::default();
     let now = Instant::now();
-    registry.record_verifier_set(Some(vec![]), now);
     for _ in 0..(COMMITTEE_DISCOVERY_LOOKUPS_PER_MINUTE * 2) {
         let author = PeerId::random();
-        if registry.plan_refresh(Some(&author), now).committee_peer {
+        if registry.plan_candidate_lookup(&author, now) {
             registry.record_committee_peer(&author, Some(false), now);
         }
     }
     let neighbour = PeerId::random();
-    assert!(!registry.plan_refresh(Some(&neighbour), now).committee_peer, "budget spent");
+    assert!(!registry.plan_candidate_lookup(&neighbour, now), "budget spent");
     assert!(registry.plan_neighbour_lookup(&neighbour, now));
 
     // Verify refused peers cannot consume neighbour discovery budget.
@@ -1286,20 +1248,6 @@ fn neighbour_lookups_have_their_own_budget() {
     }
     assert_eq!(refused, REFUSED_PEER_LOOKUPS_PER_MINUTE);
     assert!(registry.plan_neighbour_lookup(&PeerId::random(), now));
-}
-
-/// Verify committee-only lookup does not claim verifier-set refresh.
-#[test]
-fn neighbour_lookup_does_not_claim_the_verifier_set() {
-    let registry = PeerRegistry::default();
-    let now = Instant::now();
-    // The verifier set has never been fetched, so it is due.
-    assert!(registry.plan_neighbour_lookup(&PeerId::random(), now));
-    assert!(registry.plan_refused_peer_lookup(&PeerId::random(), now));
-    assert!(
-        registry.plan_refresh(None, now).verifier_set,
-        "the verifier set is still there to be claimed by a caller that fetches it"
-    );
 }
 
 /// Verify configured bindings still require confirmed stake.
@@ -1554,9 +1502,6 @@ async fn paper_publication_nonces_fit_json_envelope() {
     );
     let bytes = message.serialize_message().await.unwrap();
     assert!(bytes.len() < 512 * 1024);
-    assert_eq!(
-        check_envelope(&bytes, true, &InboundLimits::with_inbox_bytes(2 << 20, 2 << 30)),
-        Ok(())
-    );
+    assert_eq!(check_envelope(&bytes, &InboundLimits::with_inbox_bytes(2 << 20, 2 << 30)), Ok(()));
     GOATMessage::deserialize_message(&bytes).await.unwrap();
 }

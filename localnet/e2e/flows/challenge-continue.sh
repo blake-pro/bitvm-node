@@ -11,9 +11,13 @@ wait_all graph "$gid" OperatorKickOff 180 || exit 1
 mine 1
 wait_log committee_0 "$gid.*proceedWithdraw sent\|proceedWithdraw sent.*$gid" 180 || { engine_summary; exit 1; }
 log "challenger_0 submitting Challenge at tip=$(tip) (< K+2=$((K+2)))"
-( set -a; source "$CLI_ENV/challenger.env"; set +a; "$BIN_DIR/challenge" --rpc-url "$(rpc_url challenger_0)" --graph-id "$gid" 2>&1 | tail -2 )
-wait_mempool 60 || exit 1
+out=$(set -a; source "$CLI_ENV/challenger.env" && "$BIN_DIR/challenge" --rpc-url "$(rpc_url challenger_0)" --graph-id "$gid" 2>&1) || { echo "$out" >&2; exit 1; }
+txid=$(sed -nE 's/^Challenge tx broadcasted: ([[:xdigit:]]{64})$/\1/p' <<<"$out")
+[[ -n $txid ]] || { log "missing challenge txid in CLI output: $out"; exit 1; }
 mine 1
+block=$($BCLI getbestblockhash) || exit 1
+$BCLI getblock "$block" 1 | jq -e --arg txid "$txid" '.tx | index($txid) != null' >/dev/null || { log "challenge $txid missing from block $block"; exit 1; }
+log "confirmed Challenge $txid for graph $gid"
 wait_log operator_0 "$gid.*Watchtower-Challenge-Init broadcast\|Watchtower-Challenge-Init broadcast.*$gid" 240 || { engine_summary; exit 1; }
 wait_mempool 60 || exit 1
 mine 1; W=$(tip); log "WCI confirmed at W=$W; waiting for the Watchtower proof"

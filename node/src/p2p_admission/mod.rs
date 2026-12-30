@@ -37,14 +37,14 @@ pub use rate::{
     inbound_rate_limiter,
 };
 pub use registry::{
-    OPERATOR_BINDING_LOAD_LIMIT, OperatorKey, PeerRegistry, RefreshPlan, SenderClass,
-    TrustedBindingConflict, operator_key, peer_registry,
+    OPERATOR_BINDING_LOAD_LIMIT, OperatorKey, PeerRegistry, SenderClass, TrustedBindingConflict,
+    operator_key, peer_registry,
 };
 pub use registry_refresh::{
-    refresh_due_registrations_in_background, refresh_known_committee_members,
-    refresh_neighbour_in_background, refresh_operator_binding_in_background,
-    refresh_registry_in_background, revalidate_committee_candidates, revoke_persisted_operator,
-    seed_registry_from_store,
+    refresh_committee_candidate_in_background, refresh_due_registrations_in_background,
+    refresh_known_committee_members, refresh_neighbour_in_background,
+    refresh_operator_binding_in_background, revalidate_committee_candidates,
+    revoke_persisted_operator, seed_registry_from_store,
 };
 pub use replay::{ReplayGuard, replay_guard, unix_nanos_now};
 pub use strikes::{DirectPeerStrikes, direct_peer_strikes, note_refused_peer};
@@ -57,7 +57,6 @@ pub const REJECTED_EVENT_TTL_SECS: i64 = 2 * 60 * 60;
 pub enum DropReason {
     OversizedJson,
     OversizedBinary,
-    BinaryFromNonVerifier,
     /// A GraphSetupAck from an unregistered sender: this node only waits for
     /// ACKs from the registered peers it delivered to.
     AckFromUnregistered,
@@ -100,7 +99,6 @@ impl DropReason {
         match self {
             Self::OversizedJson => "oversized_json",
             Self::OversizedBinary => "oversized_binary",
-            Self::BinaryFromNonVerifier => "binary_from_non_verifier",
             Self::AckFromUnregistered => "ack_from_unregistered",
             Self::ReplayedSequence => "replayed_sequence",
             Self::FutureSequence => "future_sequence",
@@ -143,16 +141,9 @@ impl DropReason {
     }
 }
 
-/// Checks that need nothing but the raw bytes and the sender's identity.
-pub fn check_envelope(
-    data: &[u8],
-    sender_is_verifier: bool,
-    limits: &InboundLimits,
-) -> Result<(), DropReason> {
+/// Reject unsupported encodings and messages above the inbound size limit.
+pub fn check_envelope(data: &[u8], limits: &InboundLimits) -> Result<(), DropReason> {
     if GOATMessage::is_binary_envelope(data) {
-        if !sender_is_verifier {
-            return Err(DropReason::BinaryFromNonVerifier);
-        }
         if data.len() > limits.max_binary_bytes {
             return Err(DropReason::OversizedBinary);
         }
@@ -406,7 +397,7 @@ pub async fn evaluate_inbound_message(
     now: Instant,
 ) -> Result<InboundVerdict> {
     let InboundGossip { direct_peer, source, sequence_number, data } = *inbound;
-    if let Err(reason) = check_envelope(data, gates.registry.is_verifier(source), gates.limits) {
+    if let Err(reason) = check_envelope(data, gates.limits) {
         return Ok(InboundVerdict::Drop(reason));
     }
     // Classification reads only the cache and never blocks.

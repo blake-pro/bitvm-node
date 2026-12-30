@@ -10,7 +10,7 @@
 #
 # Reads identities from state/keys.env. Gas comes from GOAT_FUNDER_KEY (scripts/localnet.env).
 # Env overrides: RPC, OUT_FILE (dry-run target), STAKE_AMOUNT_WEI, LOCK_AMOUNT_WEI, GAS_TOPUP_ETHER, GAS_MIN_ETHER,
-#                VERIFIER_NONCE, RESPONSE_WINDOW_BLOCKS
+#                RESPONSE_WINDOW_BLOCKS
 # =============================================================================
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -21,7 +21,6 @@ STAKE_AMOUNT_WEI=${STAKE_AMOUNT_WEI:-100000000000000000}   # 0.1 WGBTC (min on-c
 LOCK_AMOUNT_WEI=${LOCK_AMOUNT_WEI:-100000000000000000}     # lock the whole stake
 GAS_TOPUP_ETHER=${GAS_TOPUP_ETHER:-$GOAT_FUND_ETH}
 GAS_MIN_ETHER=${GAS_MIN_ETHER:-$GOAT_FUND_MIN_ETH}
-VERIFIER_NONCE=${VERIFIER_NONCE:-1}
 FORGE_DIR="$LOCALNET_DATA/forge"
 
 mkdir -p "$LOGS_DIR" "$STATE_DIR" "$FORGE_DIR"
@@ -149,16 +148,6 @@ cast send "$COMMITTEE" "registerPeerId(bytes)" "$C0_PEER_ID_BYTES" \
 cast send "$COMMITTEE" "registerPeerId(bytes)" "$C1_PEER_ID_BYTES" \
   --private-key "$C1_GOAT_PRIVATE_KEY" --rpc-url "$RPC" >/dev/null
 log "registered committee_0 + committee_1 peer ids"
-
-log "== register challenger peer in the verifier set (2-of-2 committee signatures) =="
-VDIGEST=$(cast call "$COMMITTEE" "getAddVerifierDigestNonced(bytes,uint256)(bytes32)" \
-  "$VF0_PEER_ID_BYTES" "$VERIFIER_NONCE" --rpc-url "$RPC")
-VS0=$(cast wallet sign --no-hash --private-key "$C0_GOAT_PRIVATE_KEY" "$VDIGEST")
-VS1=$(cast wallet sign --no-hash --private-key "$C1_GOAT_PRIVATE_KEY" "$VDIGEST")
-cast send "$COMMITTEE" "addVerifier(bytes,uint256,bytes[])" \
-  "$VF0_PEER_ID_BYTES" "$VERIFIER_NONCE" "[$VS0,$VS1]" \
-  --private-key "$DEPLOYER_GOAT_PRIVATE_KEY" --rpc-url "$RPC" >/dev/null
-log "registered challenger_0 peer id (nonce $VERIFIER_NONCE)"
 
 log "== register operator pubkey =="
 # StakeManagement.getRegisterPubkeyDigest binds address(this)+chainid+operator; sign with the operator's

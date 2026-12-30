@@ -208,8 +208,13 @@ fn exercise(core: Option<&Core>) {
         Input { outpoint, amount }
     };
     let coin0 = || coin(&zero, 1_000_000, 1);
-    let payer = coin(&pk, 21_000, 2);
-    let fee = coin(&pk, 80_000, 3);
+    // The challenger joins after setup and funds both public spends from its own wallet.
+    let challenger = key(7);
+    let wallet = PrekickoffConnector::new(net, &challenger.x_only_public_key().0);
+    let challenger_output =
+        |value| TxOut { value, script_pubkey: wallet.generate_taproot_address().script_pubkey() };
+    let payer = coin(&wallet, 21_000, 2);
+    let fee = coin(&wallet, 80_000, 3);
     let wt_funds = coin(&pk, 100_000, 4);
     let pre = PrekickoffTransaction::with_pegout_budget(
         &pk,
@@ -280,7 +285,15 @@ fn exercise(core: Option<&Core>) {
     sign(&mut challenge, ch.prev_outs(), 0, &a, 1, &n, SinglePlusAnyoneCanPay);
     challenge.input.push(generate_default_tx_in(&payer));
     let pay_coin = |amount| TxOut { value: amount, script_pubkey: addr.script_pubkey() };
-    sign(&mut challenge, &[kick.output[0].clone(), pay_coin(payer.amount)], 1, &pk, 0, &op, All);
+    sign(
+        &mut challenge,
+        &[kick.output[0].clone(), challenger_output(payer.amount)],
+        1,
+        &wallet,
+        0,
+        &challenger,
+        All,
+    );
     assert!(p.funding_for_challenge(None).is_err());
     assert!(p.funding_for_challenge(Some(&take1)).is_err());
     assert!(p.funding_for_challenge(Some(&kick)).is_err());
@@ -395,10 +408,18 @@ fn exercise(core: Option<&Core>) {
                 reveal_zero: &reveals[0],
             },
             std::slice::from_ref(&fee),
-            pay_coin(d.amount),
+            challenger_output(d.amount),
         )
         .unwrap();
-    sign(&mut mismatch, &[complete.output[0].clone(), pay_coin(fee.amount)], 1, &pk, 0, &op, All);
+    sign(
+        &mut mismatch,
+        &[complete.output[0].clone(), challenger_output(fee.amount)],
+        1,
+        &wallet,
+        0,
+        &challenger,
+        All,
+    );
     assert!(is_disprove(&reject, dp) && is_disprove(&mismatch, dp));
     let mut shifted = mismatch.clone();
     shifted.input.swap(0, 1);
@@ -582,11 +603,11 @@ fn exercise(core: Option<&Core>) {
         altered.input[0].sequence.0 = locks.connector_d;
         sign(
             &mut altered,
-            &[complete.output[0].clone(), pay_coin(fee.amount)],
+            &[complete.output[0].clone(), challenger_output(fee.amount)],
             1,
-            &pk,
+            &wallet,
             0,
-            &op,
+            &challenger,
             All,
         );
         rpc.check(&altered, false);

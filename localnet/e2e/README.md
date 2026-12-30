@@ -28,7 +28,7 @@ localnet/e2e/run.sh --stop-on-fail
 |----------|-------------------|
 | Peg-in | Committee signing completes and the graph is posted |
 | Peg-out | An unchallenged claim completes through Take-1 |
-| Valid challenged claim | The Operator completes through Take-2 |
+| Valid challenged claim | `challenge_take2` checks that the Challenger peer is unregistered, confirms its Challenge txid in a Bitcoin block and follows the Operator through Take-2 |
 | Invalid assertion | Unified Disprove (reject label or public input mismatch) prevents the claim |
 | Back-to-back peg-ins | Setup work queues without losing either instance |
 | Node restart | Interrupted work resumes without duplicate graph creation |
