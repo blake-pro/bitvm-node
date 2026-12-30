@@ -482,14 +482,29 @@
             "internalType": "bytes32"
           },
           {
-            "name": "proverAssertTxid",
+            "name": "assertFundingTxid",
             "type": "bytes32",
             "internalType": "bytes32"
           },
           {
-            "name": "verifierAssertTxids",
-            "type": "bytes32[]",
-            "internalType": "bytes32[]"
+            "name": "assertCompleteTxid",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "connectorDVout",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "connectorDKey",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "assertTimeoutTxid",
+            "type": "bytes32",
+            "internalType": "bytes32"
           },
           {
             "name": "watchtowerChallengeTimeoutTxids",
@@ -688,14 +703,29 @@
             "internalType": "bytes32"
           },
           {
-            "name": "proverAssertTxid",
+            "name": "assertFundingTxid",
             "type": "bytes32",
             "internalType": "bytes32"
           },
           {
-            "name": "verifierAssertTxids",
-            "type": "bytes32[]",
-            "internalType": "bytes32[]"
+            "name": "assertCompleteTxid",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "connectorDVout",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "connectorDKey",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "assertTimeoutTxid",
+            "type": "bytes32",
+            "internalType": "bytes32"
           },
           {
             "name": "watchtowerChallengeTimeoutTxids",
@@ -824,7 +854,27 @@
         "internalType": "bytes32"
       },
       {
-        "name": "proverAssertTxid",
+        "name": "assertFundingTxid",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      },
+      {
+        "name": "assertCompleteTxid",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      },
+      {
+        "name": "connectorDVout",
+        "type": "uint32",
+        "internalType": "uint32"
+      },
+      {
+        "name": "connectorDKey",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      },
+      {
+        "name": "assertTimeoutTxid",
         "type": "bytes32",
         "internalType": "bytes32"
       },
@@ -1169,14 +1219,29 @@
             "internalType": "bytes32"
           },
           {
-            "name": "proverAssertTxid",
+            "name": "assertFundingTxid",
             "type": "bytes32",
             "internalType": "bytes32"
           },
           {
-            "name": "verifierAssertTxids",
-            "type": "bytes32[]",
-            "internalType": "bytes32[]"
+            "name": "assertCompleteTxid",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "connectorDVout",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "connectorDKey",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "assertTimeoutTxid",
+            "type": "bytes32",
+            "internalType": "bytes32"
           },
           {
             "name": "watchtowerChallengeTimeoutTxids",

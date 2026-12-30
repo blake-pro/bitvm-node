@@ -4,7 +4,7 @@ pragma solidity ^0.8.28;
 import {GatewayUpgradeable} from "bitvm-l2/Gateway.sol";
 
 /// @title GatewayLocal
-/// @notice The pinned STARK Gateway (see stark.patch) plus two local committee controls.
+/// @notice Extends the STARK Gateway with two local committee controls.
 ///         - debugMintPegBTC: pegBTC faucet (the e2e peg-out cases need the operator to hold pegBTC
 ///           without running a peg-in first).
 ///         - debugSetResponseWindowBlocks: shrink the committee answer window the initializer fixes
