@@ -28,14 +28,10 @@ need_graph() { local g; g=$(next_posted_graph) || return 1; if [[ -z $g ]]; then
 case_pegin_happy() { "$E/flows/pegin.sh"; }
 case_pegout_happy() { local g; g=$(need_graph) || return 1; "$E/flows/pegout.sh" "$g"; }
 case_challenge_take2() {
-  local committee registered g
+  local g
   curl -fsS --max-time 5 "$(rpc_url challenger_0)/v1/health" |
     jq -e --arg peer "$VF0_PEER_ID" '.role == "Challenger" and .peer_id == $peer' >/dev/null ||
     { log "challenger_0 does not match the configured Challenger identity"; return 1; }
-  committee=$(jq -er '.addresses.committee_management_proxy' "$STATE_DIR/contracts.json") || return 1
-  registered=$("$CAST" call "$committee" 'isVerifier(bytes)(bool)' "$VF0_PEER_ID_BYTES" --rpc-url "$GOAT_CHAIN_URL") || return 1
-  [[ $registered == false ]] || { log "challenge_take2 requires an unregistered challenger_0"; return 1; }
-  log "challenger_0 is unregistered"
   g=$(need_graph) || return 1
   "$E/flows/challenge.sh" "$g" valid
 }

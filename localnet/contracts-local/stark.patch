@@ -128,3 +128,101 @@ index 67348f0..3559993 100644
 @@ -113,2 +107,0 @@ library BitvmTxParser {
 -
 -            offset = _nextTxInOffset(txins, offset);
+diff --git a/src/CommitteeManagement.sol b/src/CommitteeManagement.sol
+index 6b9a767..e4355a2 100644
+--- a/src/CommitteeManagement.sol
++++ b/src/CommitteeManagement.sol
+@@ -9 +9 @@ import {EnumerableSet} from "@openzeppelin/contracts/utils/structs/EnumerableSet
+-///         watchtower registry, committee/verifier peerId registries, and a whitelist of integrator
++///         watchtower registry, committee peerId registry, and a whitelist of integrator
+@@ -30 +30 @@ contract CommitteeManagement is MultiSigVerifier {
+-    // Set of registered verifier peerIds, keyed by keccak256(raw peerId)
++    // Deprecated Verifier registry. Reserve both fields for proxy storage compatibility.
+@@ -89,4 +88,0 @@ contract CommitteeManagement is MultiSigVerifier {
+-    /// @notice Emitted when a verifier peerId is added/removed
+-    event VerifierAdded(bytes32 indexed peerIdHash, bytes peerId);
+-    event VerifierRemoved(bytes32 indexed peerIdHash, bytes peerId);
+-
+@@ -138,14 +133,0 @@ contract CommitteeManagement is MultiSigVerifier {
+-    /// @notice Returns the list of registered verifier peerIds
+-    function getVerifiers() external view returns (bytes[] memory verifiers) {
+-        bytes32[] memory verifierHashes = verifierList.values();
+-        verifiers = new bytes[](verifierHashes.length);
+-        for (uint256 i = 0; i < verifierHashes.length; i++) {
+-            verifiers[i] = verifierPeerIds[verifierHashes[i]];
+-        }
+-    }
+-
+-    /// @notice Returns whether a verifier peerId is currently registered
+-    function isVerifier(bytes calldata peerId) external view returns (bool) {
+-        return verifierList.contains(keccak256(peerId));
+-    }
+-
+@@ -200,25 +181,0 @@ contract CommitteeManagement is MultiSigVerifier {
+-    // ========== Verifier Management ==========
+-    /// @notice Add a verifier peerId via committee authorization
+-    function addVerifier(bytes calldata peerId, uint256 nonce, bytes[] memory authSignatures) external {
+-        require(peerId.length != 0, "empty peerId");
+-        bytes32 msgHash = _getAddVerifierDigest(peerId);
+-        _executeNoncedSignatures(msgHash, nonce, authSignatures);
+-
+-        bytes32 peerIdHash = keccak256(peerId);
+-        verifierList.add(peerIdHash);
+-        verifierPeerIds[peerIdHash] = peerId;
+-        emit VerifierAdded(peerIdHash, peerId);
+-    }
+-
+-    /// @notice Remove a verifier peerId via committee authorization
+-    function removeVerifier(bytes calldata peerId, uint256 nonce, bytes[] memory authSignatures) external {
+-        require(peerId.length != 0, "empty peerId");
+-        bytes32 msgHash = _getRemoveVerifierDigest(peerId);
+-        _executeNoncedSignatures(msgHash, nonce, authSignatures);
+-
+-        bytes32 peerIdHash = keccak256(peerId);
+-        verifierList.remove(peerIdHash);
+-        delete verifierPeerIds[peerIdHash];
+-        emit VerifierRemoved(peerIdHash, peerId);
+-    }
+-
+@@ -250,25 +206,0 @@ contract CommitteeManagement is MultiSigVerifier {
+-    // ========== Digest Helpers (Verifier) ==========
+-    /// @dev Returns the domain-bound message hash for adding a verifier peerId (without nonce)
+-    function _getAddVerifierDigest(bytes calldata peerId) internal view returns (bytes32) {
+-        bytes32 typeHash = keccak256("ADD_VERIFIER(bytes peerId)");
+-        return keccak256(abi.encode(typeHash, address(this), keccak256(peerId)));
+-    }
+-
+-    /// @notice Returns the fully nonced digest for adding a verifier peerId
+-    function getAddVerifierDigestNonced(bytes calldata peerId, uint256 nonce) public view returns (bytes32) {
+-        bytes32 msgHash = _getAddVerifierDigest(peerId);
+-        return getNoncedDigest(msgHash, nonce);
+-    }
+-
+-    /// @dev Returns the domain-bound message hash for removing a verifier peerId (without nonce)
+-    function _getRemoveVerifierDigest(bytes calldata peerId) internal view returns (bytes32) {
+-        bytes32 typeHash = keccak256("REMOVE_VERIFIER(bytes peerId)");
+-        return keccak256(abi.encode(typeHash, address(this), keccak256(peerId)));
+-    }
+-
+-    /// @notice Returns the fully nonced digest for removing a verifier peerId
+-    function getRemoveVerifierDigestNonced(bytes calldata peerId, uint256 nonce) public view returns (bytes32) {
+-        bytes32 msgHash = _getRemoveVerifierDigest(peerId);
+-        return getNoncedDigest(msgHash, nonce);
+-    }
+-
+diff --git a/src/interfaces/ICommitteeManagement.sol b/src/interfaces/ICommitteeManagement.sol
+index afa2380..f46e3c5 100644
+--- a/src/interfaces/ICommitteeManagement.sol
++++ b/src/interfaces/ICommitteeManagement.sol
+@@ -8,2 +7,0 @@ interface ICommitteeManagement {
+-    event VerifierAdded(bytes32 indexed peerIdHash, bytes peerId);
+-    event VerifierRemoved(bytes32 indexed peerIdHash, bytes peerId);
+@@ -21,2 +18,0 @@ interface ICommitteeManagement {
+-    function getVerifiers() external view returns (bytes[] memory);
+-    function isVerifier(bytes calldata peerId) external view returns (bool);
+@@ -25,2 +20,0 @@ interface ICommitteeManagement {
+-    function addVerifier(bytes calldata peerId, uint256 nonce, bytes[] memory authSignatures) external;
+-    function removeVerifier(bytes calldata peerId, uint256 nonce, bytes[] memory authSignatures) external;
+@@ -30,2 +23,0 @@ interface ICommitteeManagement {
+-    function getAddVerifierDigestNonced(bytes calldata peerId, uint256 nonce) external view returns (bytes32);
+-    function getRemoveVerifierDigestNonced(bytes calldata peerId, uint256 nonce) external view returns (bytes32);
