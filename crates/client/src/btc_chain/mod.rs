@@ -4,7 +4,6 @@ use crate::btc_chain::mock_bitcoin_adaptor::MockBitcoinAdaptor;
 use bitcoin::{Address as BtcAddress, Block, BlockHash, Network, Transaction, Txid};
 use esplora_client::{MerkleProof, OutputStatus, Tx, TxStatus, Utxo};
 use std::collections::HashMap;
-use std::str::FromStr;
 
 pub mod bitcoin_adaptor;
 pub mod bitcoin_chain;
@@ -33,13 +32,10 @@ impl BTCClient {
     }
 
     pub fn from_str(network: &str, esplora_url: Option<&str>) -> Self {
-        BTCClient {
-            chain_service: BitcoinChain::new(get_btc_chain_adapter(
-                Network::from_str(network).unwrap_or(Network::Testnet4),
-                esplora_url,
-            )),
-        }
+        let network = util::bitcoin_network::parse(network).expect("invalid Bitcoin network");
+        Self::new(network, esplora_url)
     }
+
     pub fn new_mock_client() -> (Self, MockBitcoinAdaptor) {
         let mock_adaptor = MockBitcoinAdaptor::new(Network::Testnet4);
         let chain_service = BitcoinChain::new(Box::new(mock_adaptor.clone()));

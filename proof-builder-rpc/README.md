@@ -7,6 +7,11 @@ produces Operator and Watchtower proofs on demand. See the
 
 ## Build and inspect
 
+Use the same network name for `BITCOIN_NETWORK` at build time, all
+`bitcoin_network` entries in the TOML configuration, and the node. The supported
+names are `mainnet`, `testnet4`, `signet`, and `regtest`. The Publisher manifest
+records the network embedded in the Header-chain guest.
+
 Run from the repository root:
 
 ```bash

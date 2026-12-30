@@ -71,6 +71,10 @@ definitions are retrieved from peers and authenticated before use.
 
 ## Build and run
 
+Set `BITCOIN_NETWORK` to the network used to build the guest programs and
+Publisher manifest (`mainnet`, `testnet4`, `signet`, or `regtest`). The M=1
+prototype refuses to start on `mainnet` unless `STARK_GC_ALLOW_MAINNET=1`.
+
 Run from the repository root:
 
 ```bash

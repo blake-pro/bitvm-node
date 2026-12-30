@@ -146,7 +146,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .with_span_list(true)
         .with_env_filter(EnvFilter::from_default_env())
         .try_init();
-    env::stark_network()?;
+    let bitcoin_network = env::stark_network()?;
 
     let is_publisher = actor == Actor::Publisher || actor == Actor::All;
     let sequencer_set_monitor_start_cosmos_block =
@@ -196,7 +196,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
         &mut metric_registry,
     )?;
     let peer_id_string = bitvm_network_manager.get_peer_id_string();
-    let bitcoin_network = get_network().to_string();
     let node_span = tracing::info_span!(
         "node",
         service = "bitvm-noded",
@@ -266,7 +265,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         service = "bitvm-noded",
         role = %actor,
         peer_id = %peer_id_string,
-        bitcoin_network = ?get_network(),
+        bitcoin_network = %bitcoin_network,
         version = env!("CARGO_PKG_VERSION"),
         rpc_addr = %opt.rpc_addr,
         metrics_addr = opt.metrics_addr.as_deref().unwrap_or("disabled"),

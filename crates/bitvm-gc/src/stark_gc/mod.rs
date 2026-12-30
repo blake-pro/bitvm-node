@@ -21,15 +21,14 @@ pub const ENV_ALLOW_MAINNET: &str = "STARK_GC_ALLOW_MAINNET";
 /// With M=1 the challenger cannot tell whether the Operator garbled the right circuit, so mainnet
 /// is refused unless [`ENV_ALLOW_MAINNET`] is set.
 pub fn require_network(configured: Option<&str>, graph: Network) -> Result<()> {
-    let network = match configured {
-        Some("bitcoin") => Network::Bitcoin,
-        Some("testnet4") => Network::Testnet4,
-        Some("signet") => Network::Signet,
-        Some("regtest") => Network::Regtest,
-        Some(other) => anyhow::bail!("unknown BITCOIN_NETWORK {other:?}"),
-        None => anyhow::bail!("M=1 requires an explicit BITCOIN_NETWORK"),
-    };
-    ensure!(network == graph, "graph network {graph} differs from BITCOIN_NETWORK {network}");
+    let configured =
+        configured.ok_or_else(|| anyhow::anyhow!("M=1 requires an explicit BITCOIN_NETWORK"))?;
+    let network = util::bitcoin_network::parse(configured)?;
+    ensure!(
+        network == graph,
+        "graph network {} differs from BITCOIN_NETWORK {configured}",
+        util::bitcoin_network::name(graph)
+    );
     ensure!(
         network != Network::Bitcoin || std::env::var(ENV_ALLOW_MAINNET).as_deref() == Ok("1"),
         "the M=1 prototype refuses mainnet unless {ENV_ALLOW_MAINNET}=1"

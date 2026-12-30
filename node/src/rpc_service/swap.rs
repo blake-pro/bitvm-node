@@ -43,7 +43,7 @@ impl From<SwapEscrow> for SwapEscrowDisplay {
     fn from(escrow: SwapEscrow) -> Self {
         Self {
             escrow_hash: escrow.escrow_hash,
-            network: escrow.network,
+            network: super::utils::display_network(escrow.network),
             status: escrow.status,
             from_addr: escrow.offerer_addr,
             to_addr: escrow.btc_addr,

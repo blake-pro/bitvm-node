@@ -149,7 +149,7 @@ impl ProgramsFile {
                 .with_context(|| format!("missing {name} program"))
         };
         Ok(serde_json::json!({
-            "network": network,
+            "network": util::bitcoin_network::name(network),
             "zkm_version": self.zkm_circuit_version,
             "authorized_program_ids": {
                 "header": id("header-chain")?, "state": id("state-chain")?,
@@ -403,7 +403,7 @@ mod tests {
 
     #[test]
     fn programs_file_must_match_the_embedded_bundle() {
-        let embedded = digests();
+        let embedded = bundle_programs().map(|(name, elf)| (name, sha256_hex(elf)));
         let app_id = bundle_id(&bundle_manifest(&embedded));
         let hash = format!("0x{}", "00".repeat(32));
         let id = hex::encode(
@@ -423,6 +423,8 @@ mod tests {
                 })
                 .collect(),
         };
+        let manifest = file.publisher_manifest(bitcoin::Network::Bitcoin).unwrap();
+        assert_eq!(manifest["network"], "mainnet");
         file.check_embedded(&app_id, &embedded, &id).unwrap();
         assert!(file.check_embedded(&app_id, &embedded, &"ff".repeat(32)).is_err());
         let mut wrong = file.clone();

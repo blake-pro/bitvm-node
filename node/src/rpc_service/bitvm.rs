@@ -156,7 +156,7 @@ impl From<Instance> for InstanceDisplay {
     fn from(instance: Instance) -> Self {
         Self {
             instance_id: instance.instance_id,
-            network: instance.network,
+            network: super::utils::display_network(instance.network),
             from_addr: instance.from_addr,
             to_addr: instance.to_addr,
             amount: U256::from(instance.amount),

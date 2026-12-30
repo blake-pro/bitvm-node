@@ -31,12 +31,12 @@ fn requires_a_matching_explicit_network_and_valid_operator() {
             assert_eq!(require_network(Some(name), other).is_ok(), other == net);
         }
     }
-    for configured in [None, Some(""), Some("testnet"), Some("mainnet"), Some("other")] {
+    for configured in [None, Some(""), Some("testnet"), Some("bitcoin"), Some("other")] {
         assert!(require_network(configured, Network::Regtest).is_err());
     }
     // Mainnet needs the explicit override; node/src/env.rs tests the override itself.
     if std::env::var(ENV_ALLOW_MAINNET).is_err() {
-        assert!(require_network(Some("bitcoin"), Network::Bitcoin).is_err());
+        assert!(require_network(Some("mainnet"), Network::Bitcoin).is_err());
     }
     let id = Uuid::from_u128(1);
     let graph = Graph::new(NET, Network::Regtest, id, key(1), [0; 32]).unwrap();

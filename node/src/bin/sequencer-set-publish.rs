@@ -109,6 +109,7 @@ struct OutputData {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProgramIdManifest {
+    #[serde(deserialize_with = "util::bitcoin_network::deserialize")]
     network: bitcoin::Network,
     zkm_version: String,
     authorized_program_ids: ManifestProgramIds,
@@ -156,6 +157,13 @@ mod program_id_manifest_tests {
                 .watchtower,
             [1u8; 32]
         );
+        let manifest: ProgramIdManifest = serde_json::from_value(serde_json::json!({
+            "network": "mainnet",
+            "zkm_version": zkm_sdk::ZKM_CIRCUIT_VERSION,
+            "authorized_program_ids": value,
+        }))
+        .unwrap();
+        assert_eq!(manifest.network, bitcoin::Network::Bitcoin);
         let mut invalid = value.as_object().unwrap().clone();
         invalid.insert("operator".to_string(), serde_json::Value::String(id));
         assert!(

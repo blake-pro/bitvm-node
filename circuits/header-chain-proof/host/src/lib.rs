@@ -31,7 +31,8 @@ pub struct Args {
     #[arg(long, env, default_value = "http://127.0.0.1:3002")]
     pub esplora_url: String,
 
-    #[arg(long, env, default_value_t = Network::Regtest)]
+    #[arg(long, env, default_value_t = Network::Regtest, value_parser = util::bitcoin_network::parse)]
+    #[serde(with = "util::bitcoin_network")]
     pub bitcoin_network: Network,
 
     #[clap(long, env, default_value_t = 4)]

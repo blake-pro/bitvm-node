@@ -4,6 +4,7 @@ edition = { workspace = true }
 version = { workspace = true }
 
 [dependencies]
+util.workspace = true
 bitvm = { workspace = true }
 goat = { workspace = true }
 bitcoin-light-client-circuit.workspace = true

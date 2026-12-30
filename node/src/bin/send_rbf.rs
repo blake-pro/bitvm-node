@@ -7,7 +7,7 @@
 //!
 //! Env:
 //! - BITVM_SECRET: node BTC private key
-//! - BITCOIN_NETWORK: bitcoin, testnet4, signet or regtest (required; mainnet also needs STARK_GC_ALLOW_MAINNET=1)
+//! - BITCOIN_NETWORK: mainnet, testnet4, signet or regtest (required; mainnet also needs STARK_GC_ALLOW_MAINNET=1)
 //!
 //! Example:
 //! - cargo run -p bitvm-noded --bin send-rbf -- \

@@ -4,7 +4,7 @@ use crate::utils::strip_hex_prefix_owned;
 use alloy::primitives::Address as EvmAddress;
 use axum::Json;
 use axum::http::StatusCode;
-use bitcoin::{Address, AddressType, Network, PublicKey};
+use bitcoin::{Address, AddressType, PublicKey};
 use bitvm_lib::actors::Actor;
 use libp2p::PeerId;
 use std::str::FromStr;
@@ -80,7 +80,7 @@ impl InputValidator {
         field_name: &str,
     ) -> ValidationResult<()> {
         let network = if let Some(network) = network {
-            Network::from_str(&network).map_err(|err| {
+            util::bitcoin_network::parse(&network).map_err(|err| {
                 (
                     StatusCode::BAD_REQUEST,
                     Json(ErrorResponse {

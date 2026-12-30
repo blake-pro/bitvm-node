@@ -1,3 +1,5 @@
+pub mod bitcoin_network;
+
 use bitcoin::Network;
 use hex::FromHex;
 

@@ -2,6 +2,15 @@ use alloy::primitives::U256;
 use serde::{Deserialize, Deserializer};
 use std::str::FromStr;
 
+// Stored rows use rust-bitcoin's Display spelling.
+pub(super) fn display_network(network: String) -> String {
+    if network == "bitcoin" {
+        util::bitcoin_network::name(bitcoin::Network::Bitcoin).to_owned()
+    } else {
+        network
+    }
+}
+
 fn parse_value_to_u256(value: &serde_json::Value) -> Result<U256, String> {
     let s = match value {
         serde_json::Value::String(s) => s.clone(),
@@ -47,4 +56,18 @@ where
 {
     let value = serde_json::Value::deserialize(deserializer)?;
     parse_value_to_u256(&value).map_err(serde::de::Error::custom)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::display_network;
+    use bitcoin::Network;
+
+    #[test]
+    fn stored_network_names_match_the_rpc_configuration() {
+        for network in [Network::Bitcoin, Network::Regtest, Network::Signet, Network::Testnet4] {
+            let name = display_network(network.to_string());
+            assert_eq!(util::bitcoin_network::parse(&name).unwrap(), network);
+        }
+    }
 }

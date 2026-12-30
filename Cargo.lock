@@ -2996,6 +2996,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "util",
  "uuid",
  "whir-gc",
 ]
@@ -3518,6 +3519,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "util",
  "uuid",
 ]
 
@@ -3616,6 +3618,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber 0.3.23",
+ "util",
  "verifier",
  "zkm-build",
  "zkm-sdk",
@@ -13602,8 +13605,10 @@ checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
 name = "util"
 version = "0.4.0"
 dependencies = [
+ "anyhow",
  "bitcoin",
  "hex",
+ "serde",
 ]
 
 [[package]]
@@ -13885,6 +13890,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber 0.3.23",
+ "util",
  "verifier",
  "zkm-build",
  "zkm-sdk",

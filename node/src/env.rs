@@ -25,6 +25,7 @@ use std::sync::OnceLock;
 use std::time::SystemTime;
 use strum::{Display, EnumString};
 use tracing::{info, warn};
+pub use util::bitcoin_network::parse as parse_bitcoin_network;
 use util::hex_parse;
 use zeroize::Zeroizing;
 
@@ -216,19 +217,6 @@ pub fn committee_instance_keys_dir() -> &'static Path {
         )
         .expect("resolve the committee instance key directory")
     })
-}
-
-/// Parses a Bitcoin network name accepted by the node.
-pub fn parse_bitcoin_network(network: &str) -> Result<Network> {
-    match network {
-        "bitcoin" => Ok(Network::Bitcoin),
-        "testnet4" => Ok(Network::Testnet4),
-        "signet" => Ok(Network::Signet),
-        "regtest" => Ok(Network::Regtest),
-        _ => bail!(
-            "unknown Bitcoin network {network:?}: expected bitcoin, testnet4, signet or regtest"
-        ),
-    }
 }
 
 /// Read without the legacy testnet default before any M=1 filesystem or signing operation.
@@ -1044,13 +1032,13 @@ mod tests {
         if let Ok(expected) = std::env::var("STARK_NETWORK_TEST_CHILD") {
             // The configured name must be known, and mainnet also needs the override.
             let configured = match expected.as_str() {
-                "bitcoin" | "bitcoin-allowed" => Some(Network::Bitcoin),
+                "mainnet" | "mainnet-allowed" => Some(Network::Bitcoin),
                 "testnet4" => Some(Network::Testnet4),
                 "signet" => Some(Network::Signet),
                 "regtest" => Some(Network::Regtest),
                 _ => None,
             };
-            let accepted = configured.filter(|_| expected != "bitcoin");
+            let accepted = configured.filter(|_| expected != "mainnet");
             assert_eq!(stark_network().is_ok(), accepted.is_some());
             // A graph is accepted only on the configured network.
             for net in [
@@ -1067,7 +1055,8 @@ mod tests {
         for name in [
             "regtest",
             "bitcoin",
-            "bitcoin-allowed",
+            "mainnet",
+            "mainnet-allowed",
             "testnet",
             "testnet4",
             "signet",
@@ -1081,7 +1070,7 @@ mod tests {
             ]);
             match name {
                 "missing" => child.env_remove(ENV_BITCOIN_NETWORK),
-                "bitcoin-allowed" => child.env(ENV_BITCOIN_NETWORK, "bitcoin").env(OVERRIDE, "1"),
+                "mainnet-allowed" => child.env(ENV_BITCOIN_NETWORK, "mainnet").env(OVERRIDE, "1"),
                 _ => child.env(ENV_BITCOIN_NETWORK, name),
             };
             let output = child.output().unwrap();
@@ -1102,7 +1091,8 @@ mod tests {
     fn unknown_network_names_are_rejected() {
         assert_eq!(parse_bitcoin_network("testnet4").unwrap(), Network::Testnet4);
         assert_eq!(parse_bitcoin_network("regtest").unwrap(), Network::Regtest);
-        for name in ["testnet", "Testnet4", "mainnet", ""] {
+        assert_eq!(parse_bitcoin_network("mainnet").unwrap(), Network::Bitcoin);
+        for name in ["testnet", "Testnet4", "bitcoin", ""] {
             assert!(parse_bitcoin_network(name).is_err(), "{name}");
         }
         assert!(validate_network_names("regtest", "main").is_ok());

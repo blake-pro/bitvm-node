@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+util.workspace = true
 bitcoin = { workspace = true }
 esplora-client = { workspace = true }
 # esplora-client uses reqwest 0.11. These features used to arrive through goat;

@@ -29,9 +29,15 @@ Watchtower challenge set is known.
 
 ## Build and inspect
 
-Run from the repository root. Set `BITCOIN_NETWORK` to the network used by the
-Header-chain guest. Build the Commit-chain binary first so its ProgramId can be
-pinned in the Watchtower and Operator guests.
+Run from the repository root. Set `BITCOIN_NETWORK` to `mainnet`, `testnet4`,
+`signet`, or `regtest` before building. The Header-chain guest embeds this network.
+Use the same name in the node and Proof Builder configuration. Build the
+Commit-chain binary first so its ProgramId can be pinned in the Watchtower and
+Operator guests.
+
+When switching networks, rebuild the proof bundle and regenerate the Publisher
+manifest. The State-chain, Watchtower, and Operator guests also depend on
+Header-chain.
 
 ```bash
 source ~/.zkm-toolchain/env

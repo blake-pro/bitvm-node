@@ -38,6 +38,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bitcoin_network_round_trips_across_proof_hosts() {
+        let example = include_str!("../proof-builder.toml.example");
+        for name in ["mainnet", "testnet4", "signet", "regtest"] {
+            let input = example.replace("regtest", name);
+            let config: ProofBuilderConfig = toml::from_str(&input).unwrap();
+            let network = util::bitcoin_network::parse(name).unwrap();
+            assert_eq!(config.header_chain.bitcoin_network, network);
+            assert_eq!(config.commit_chain.bitcoin_network, network);
+            assert_eq!(config.watchtower.bitcoin_network, network);
+            assert_eq!(config.operator.bitcoin_network, network);
+            let saved = toml::to_string(&config).unwrap();
+            assert_eq!(saved.matches(&format!(r#"bitcoin_network = "{name}""#)).count(), 4);
+        }
+        assert!(
+            toml::from_str::<ProofBuilderConfig>(&example.replace("regtest", "bitcoin")).is_err()
+        );
+    }
+
+    #[test]
     fn header_chain_local_preference_is_optional() {
         let example = include_str!("../proof-builder.toml.example");
         let without_option = example.replace("prefer_local_headers_on_init = false", "");
