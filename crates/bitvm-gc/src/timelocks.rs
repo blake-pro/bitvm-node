@@ -102,7 +102,7 @@ impl ProtocolTimingBudget {
     }
 
     /// From an event that calls for a disprove until Disprove-X lands: reaction,
-    /// Verifier-Assert inclusion, Disprove-X inclusion after the prover-connector
+    /// ChallengeAssert inclusion, Disprove-X inclusion after the prover-connector
     /// CSV, and reorg safety. The CSV itself is added by the caller.
     const fn disprove_window(self) -> u32 {
         self.action_window().saturating_add(self.inclusion_blocks)
@@ -110,7 +110,7 @@ impl ProtocolTimingBudget {
 
     /// From an OperatorAssert until Take-2 through Connector-D, besides the
     /// prover-connector CSV: the block the Assert is first seen in, the
-    /// Verifier-Assert's action window, Disprove-X's action window once the
+    /// ChallengeAssert's action window, Disprove-X's action window once the
     /// CSV allows it, and one block so Disprove-X lands strictly first.
     const fn assert_disprove_window(self) -> u32 {
         self.action_window().saturating_mul(2).saturating_add(2)
@@ -499,7 +499,7 @@ mod tests {
         ] {
             let mut config = default_timelock_config(network);
             let budget = protocol_timing_budget(network);
-            // The block the Assert is seen in, the Verifier-Assert and
+            // The block the Assert is seen in, the ChallengeAssert and
             // Disprove-X action windows, and the block Take-2 would use.
             let required_gap = 2 * budget.action_window() + 2;
             config.connector_d = config.prover_connector + required_gap;

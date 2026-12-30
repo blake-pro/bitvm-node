@@ -9,7 +9,7 @@
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 source "$ROOT/scripts/localnet.env"
-ROLES=(committee_0 committee_1 operator_0 verifier_0 watchtower_0)
+ROLES=(committee_0 committee_1 operator_0 challenger_0 watchtower_0)
 role=all since=10m level="" event="" grep_="" n="" all=0 raw=0
 while getopts 'r:s:l:e:g:n:aj' o; do case $o in r) role=$OPTARG;; s) since=$OPTARG;; l) level=${OPTARG^^};; e) event=$OPTARG;; g) grep_=$OPTARG;; n) n=$OPTARG;; a) all=1;; j) raw=1;; *) exit 2;; esac; done
 case $since in

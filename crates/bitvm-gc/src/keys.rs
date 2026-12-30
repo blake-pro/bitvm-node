@@ -85,7 +85,6 @@ const PURPOSE_BITVM_GC_DERIVATION: u32 = 2345;
 
 const ROLE_COMMITTEE: u32 = 0;
 const ROLE_OPERATOR: u32 = 1;
-// const ROLE_VERIFIER: u32 = 2;
 
 const KEY_KIND_COMMITTEE_ENVELOPE: u32 = 0;
 const KEY_KIND_OPERATOR_NONCE: u32 = 1;
@@ -496,10 +495,10 @@ impl OperatorMasterKey {
     }
 }
 
-pub struct VerifierMasterKey(Keypair);
-impl VerifierMasterKey {
+pub struct ChallengerMasterKey(Keypair);
+impl ChallengerMasterKey {
     pub fn new(inner: Keypair) -> Self {
-        VerifierMasterKey(inner)
+        ChallengerMasterKey(inner)
     }
     pub fn master_keypair(&self) -> Keypair {
         NodeMasterKey(self.0).master_keypair()

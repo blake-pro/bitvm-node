@@ -1,10 +1,10 @@
 Broadcast a Challenge transaction for a graph via the `challenge` binary.
 
-The challenge binary calls the node's REST API, so a **Verifier node** built with the `rpc-debug-endpoints` feature must be running and reachable. Release binaries are built without that feature: they serve no challenge endpoint and ship no `challenge` binary.
+The challenge binary calls the node's REST API, so a **Challenger node** built with the `rpc-debug-endpoints` feature must be running and reachable. Release binaries are built without that feature: they serve no challenge endpoint and ship no `challenge` binary.
 
-## Prerequisites — Running a Verifier Node
+## Prerequisites — Running a Challenger Node
 
-Before using this command, ensure a Verifier role node (`ACTOR=Verifier`) built with `rpc-debug-endpoints` is running.
+Before using this command, ensure a Challenger role node (`ACTOR=Challenger`) built with `rpc-debug-endpoints` is running.
 
 Use the `/run-challenger-node` skill to start one, or see `deployment/README.md` for full details.
 
@@ -20,9 +20,9 @@ Use the `/run-challenger-node` skill to start one, or see `deployment/README.md`
    ```
    If it is not set, ask the user to export it before continuing.
 
-3. Confirm that the Verifier node is running and reachable at the given `rpc_url`. If the user hasn't started a node yet, walk them through the `/run-challenger-node` skill.
+3. Confirm that the Challenger node is running and reachable at the given `rpc_url`. If the user hasn't started a node yet, walk them through the `/run-challenger-node` skill.
 
-4. **Verify the graph is synced** on the local Verifier node. The node syncs graph data via P2P from other nodes, so the target graph must exist locally before a challenge can be sent. Check by calling:
+4. **Verify the graph is synced** on the local Challenger node. The node syncs graph data via P2P from other nodes, so the target graph must exist locally before a challenge can be sent. Check by calling:
    ```bash
    curl -s <rpc_url>/v1/graphs/<graph_id> | jq .
    ```
@@ -48,6 +48,6 @@ Use the `/run-challenger-node` skill to start one, or see `deployment/README.md`
 # Default API URL (http://localhost:8080)
 ./bin/challenge --graph-id 6ba7b810-9dad-11d1-80b4-00c04fd430c8
 
-# Custom API URL (e.g. Verifier node on port 8906)
+# Custom API URL (e.g. Challenger node on port 8906)
 ./bin/challenge --graph-id 6ba7b810-9dad-11d1-80b4-00c04fd430c8 --rpc-url http://127.0.0.1:8906
 ```

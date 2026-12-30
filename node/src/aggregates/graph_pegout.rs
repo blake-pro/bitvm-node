@@ -246,23 +246,23 @@ pub fn route_signal(
     relayer: bool,
     own: bool,
 ) -> Option<&'static str> {
-    use Actor::{Committee, Operator, Verifier, Watchtower};
+    use Actor::{Challenger, Committee, Operator, Watchtower};
     use PegoutSignal::*;
     Some(match (signal, actor) {
-        (PreKickoffSent, Verifier) => JOB_ENFORCE_PREVIOUS_SLOT,
+        (PreKickoffSent, Challenger) => JOB_ENFORCE_PREVIOUS_SLOT,
         (KickoffSent, Committee) if relayer => JOB_PROCEED_WITHDRAW,
-        (KickoffSent, Verifier) => JOB_CHALLENGE_KICKOFF,
+        (KickoffSent, Challenger) => JOB_CHALLENGE_KICKOFF,
         (ChallengeSent { .. }, Operator) if own => JOB_WATCHTOWER_CHALLENGE_INIT,
         (WatchtowerChallengeInitSent, Watchtower) => JOB_WATCHTOWER_CHALLENGE,
         (AssertSent { .. }, Watchtower) => JOB_WATCHTOWER_PROOF_TIMEOUT,
         (WatchtowerChallengeSent { .. }, Operator) if own => JOB_CHALLENGE_ACK,
         (WatchtowerChallengeTimeout, Operator) if own => JOB_WATCHTOWER_TIMEOUT,
-        (NackReady { .. }, Verifier) => JOB_CHALLENGE_NACK,
+        (NackReady { .. }, Challenger) => JOB_CHALLENGE_NACK,
         (OperatorCommitPubinReady, Operator) if own => JOB_COMMIT_PUBIN,
-        (OperatorCommitPubinTimeout, Verifier) => JOB_COMMIT_TIMEOUT,
+        (OperatorCommitPubinTimeout, Challenger) => JOB_COMMIT_TIMEOUT,
         (AssertReady, Operator) if own => JOB_PROVER_ASSERT,
-        (AssertTimeoutReady, Verifier) => JOB_ASSERT_TIMEOUT,
-        (AssertSent { .. }, Verifier) => JOB_DISPROVE,
+        (AssertTimeoutReady, Challenger) => JOB_ASSERT_TIMEOUT,
+        (AssertSent { .. }, Challenger) => JOB_DISPROVE,
         (DisproveSent { .. }, Committee) if relayer => JOB_FINISH_DISPROVED,
         (Take1Ready, Operator) if own => JOB_TAKE1,
         (Take1Sent, Committee) if relayer => JOB_FINISH_HAPPY,
@@ -696,17 +696,17 @@ mod tests {
         assert_eq!(route_signal(&Take1Sent, &Committee, true, false), Some(JOB_FINISH_HAPPY));
         assert_eq!(route_signal(&Take1Sent, &Committee, false, false), None);
         assert_eq!(
-            route_signal(&PreKickoffSent, &Verifier, false, false),
+            route_signal(&PreKickoffSent, &Challenger, false, false),
             Some(JOB_ENFORCE_PREVIOUS_SLOT)
         );
         assert_eq!(
-            route_signal(&KickoffSent, &Verifier, false, false),
+            route_signal(&KickoffSent, &Challenger, false, false),
             Some(JOB_CHALLENGE_KICKOFF)
         );
         assert_eq!(route_signal(&KickoffSent, &Committee, true, false), Some(JOB_PROCEED_WITHDRAW));
         assert_eq!(route_signal(&KickoffSent, &Watchtower, false, false), None);
         let assert = AssertSent { assert_txid: Txid::from_str(&"22".repeat(32)).unwrap() };
-        assert_eq!(route_signal(&assert, &Verifier, false, false), Some(JOB_DISPROVE));
+        assert_eq!(route_signal(&assert, &Challenger, false, false), Some(JOB_DISPROVE));
         assert_eq!(
             route_signal(&assert, &Watchtower, false, false),
             Some(JOB_WATCHTOWER_PROOF_TIMEOUT)

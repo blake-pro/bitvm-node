@@ -10,7 +10,7 @@ protocol background.
 [![BitVM Bitcoin transaction graph with per-input sighash labels](transaction-graph.svg)](transaction-graph.svg)
 
 Open the [full-size graph](transaction-graph.svg) for peg-in, Operator claims,
-Watchtower and Verifier challenges, timeouts, and PreKickoff paths. Blue lines
+disputes by Watchtowers and Challengers, timeouts, and PreKickoff paths. Blue lines
 show Operator and claim transactions; red lines show challenges and timeouts.
 Dots join branches; crossings without dots do not.
 

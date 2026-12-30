@@ -15,7 +15,7 @@
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 source "$ROOT/scripts/localnet.env"
-ROLES=(committee_0 committee_1 operator_0 verifier_0 watchtower_0)
+ROLES=(committee_0 committee_1 operator_0 challenger_0 watchtower_0)
 BACKENDS=(btc goat graph proof)
 CTRL=http://127.0.0.1:$CHAOS_CTRL_PORT
 PIDF="$RUN_DIR/faultproxy.pid"; LOG="$LOGS_DIR/faultproxy.log"; OVR="$RUN_DIR/overrides"

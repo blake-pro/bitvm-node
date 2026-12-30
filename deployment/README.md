@@ -1,6 +1,6 @@
 # Deployment Guide
 
-A deployment consists of Committee, Operator, Verifier and Watchtower nodes,
+A deployment consists of Committee, Operator, Challenger and Watchtower nodes,
 with Committee nodes optionally acting as Relayers. The [node guide](../node/README.md)
 describes their roles, and the [transaction graph](../transaction-graph.svg)
 shows their Bitcoin claim and dispute paths.
@@ -28,9 +28,14 @@ cargo build -r -p bitvm-noded --bin bitvm-noded
    either from an older snapshot.
 5. Start the nodes and confirm they are ready before initiating bridge activity.
 
-All participants must agree on the graph parameters, Verifier slot count, and
-proof programs used for new graphs. Existing finalized graphs retain the values
-committed when they were created.
+All participants must agree on the graph parameters and proof programs used
+for new graphs. Existing finalized graphs retain their original parameters.
+Graph setup does not select a Challenger.
+
+When upgrading, stop the old node before moving its `verifier_0` data directory
+to `challenger_0`. Keep the same database and keys. Rename `.env.verifier_0`
+to `.env.challenger_0` if using the launch scripts and set `ACTOR=Challenger`.
+Upgrade peers together so they use the same role topic.
 
 ## Operate
 

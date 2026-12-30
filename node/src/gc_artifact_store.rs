@@ -763,7 +763,7 @@ mod tests {
     }
 
     #[test]
-    fn independent_verifiers_recover_the_same_rejection_from_public_artifacts() {
+    fn independent_challengers_recover_the_same_rejection_from_public_artifacts() {
         if crate::env::rerun_on_regtest() {
             return;
         }

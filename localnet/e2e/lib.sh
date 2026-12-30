@@ -7,9 +7,9 @@ set -a; source "$STATE_DIR/keys.env"; set +a
 GW=$(jq -r '.addresses.gateway_proxy' "$STATE_DIR/contracts.json")
 PEG=$(jq -r '.addresses.peg_btc' "$STATE_DIR/contracts.json")
 SUBGRAPH_URL=$(jq -r '.query_url' "$STATE_DIR/subgraph.json")
-CLI_ENV="$STATE_DIR/cli"                       # user.env / operator.env / verifier.env (gen-node-envs.sh)
+CLI_ENV="$STATE_DIR/cli"                       # user.env / operator.env / challenger.env (gen-node-envs.sh)
 E2E_RUN="$RUN_DIR/e2e"; mkdir -p "$E2E_RUN"     # inst.txt / graph.txt / last-*.out scratch of the flows
-ROLES=(committee_0 committee_1 operator_0 verifier_0 watchtower_0)
+ROLES=(committee_0 committee_1 operator_0 challenger_0 watchtower_0)
 NODES=(); for _i in "${!ROLES[@]}"; do NODES+=("${ROLES[$_i]}:$((RPC_PORT_BASE + _i))"); done
 role_idx() { local i=0; for n in "${NODES[@]}"; do [[ ${n%%:*} == "$1" ]] && { echo $i; return; }; i=$((i+1)); done; echo 0; }
 rpc_url() { echo "http://127.0.0.1:$((RPC_PORT_BASE + $(role_idx "$1")))"; }
@@ -140,7 +140,7 @@ warn_delta() { fresh_log "$1" | jq -r 'select(.level=="WARN" or .level=="ERROR")
 # snapshot_heights -> truth heights for the scenario log
 snapshot_heights() { echo "     tip=$(tip) anvil=$($CAST block-number --rpc-url "$GOAT_CHAIN_URL" 2>/dev/null) subgraph=$(curl -s --max-time 5 -XPOST -H 'content-type: application/json' -d '{"query":"{_meta{block{number}}}"}' "$SUBGRAPH_URL" | jq -r .data._meta.block.number)"; }
 scenario_begin() { log "=== SCENARIO $* BEGIN"; snapshot_heights; chaos_state; }
-scenario_end() { log "=== SCENARIO $1 END"; snapshot_heights; engine_summary; local r; for r in committee_0 committee_1 operator_0 verifier_0 watchtower_0; do echo "  $r warn/error:"; warn_delta "$r"; done; proxy_stats; chaos_state; }
+scenario_end() { log "=== SCENARIO $1 END"; snapshot_heights; engine_summary; local r; for r in committee_0 committee_1 operator_0 challenger_0 watchtower_0; do echo "  $r warn/error:"; warn_delta "$r"; done; proxy_stats; chaos_state; }
 
 # ---- e2e helpers ----
 # next_posted_graph -> lowest-slot graph still L2Recorded on the operator (peg-outs go in slot order)

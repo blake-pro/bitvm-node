@@ -1,6 +1,6 @@
 # Localnet
 
-Localnet runs two Committee nodes, an Operator, a Verifier and a Watchtower on
+Localnet runs two Committee nodes, an Operator, a Challenger and a Watchtower on
 Bitcoin Regtest and a GOAT chain. Proof generation and verification use
 deterministic mocks, while Bitcoin transactions follow the real
 [transaction graph](../transaction-graph.svg).
@@ -22,6 +22,10 @@ make localnet-down
 
 `localnet-reset` rebuilds the test environment and clears its chain and node
 state. `localnet-up` restarts an initialized environment without resetting it.
+
+To reuse an existing localnet, stop it with the old scripts and rename
+`nodes/verifier_0` to `nodes/challenger_0` under `LOCALNET_DATA` before running
+`make localnet-up`. The generated configuration reuses the existing keys.
 
 ## Test scenarios
 

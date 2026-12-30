@@ -35,7 +35,7 @@ $COMPOSE down --remove-orphans || true
 for d in bitcoin electrs anvil postgres ipfs; do
   rm -rf "${DATA_DIR:?}/$d"; mkdir -p "$DATA_DIR/$d"
 done
-for r in committee_0 committee_1 operator_0 verifier_0 watchtower_0; do
+for r in committee_0 committee_1 operator_0 challenger_0 watchtower_0; do
   mkdir -p "$NODES_DIR/$r"
   rm -f  "$NODES_DIR/$r/"bitvm-node.db* 2>/dev/null || true
   rm -rf "$NODES_DIR/$r/cache" "$NODES_DIR/$r/.bitvm-babe-state" 2>/dev/null || true

@@ -1117,9 +1117,9 @@ async fn messages_for_another_role_are_forwarded_without_being_stored() {
     gates.registry.record_committee_peer(&source, Some(true), now);
     let vote = durable_bytes().await;
 
-    gates.local_actor = Actor::Verifier;
+    gates.local_actor = Actor::Challenger;
     let verdict = gates.evaluate(&local_db, &SMALL, &source, 1, &vote, now).await;
-    assert!(matches!(verdict, InboundVerdict::Forward), "a verifier node has no handler");
+    assert!(matches!(verdict, InboundVerdict::Forward), "a challenger node has no handler");
     gates.local_actor = Actor::Committee;
     let verdict = gates.evaluate(&local_db, &SMALL, &source, 2, &vote, now).await;
     assert!(matches!(verdict, InboundVerdict::Enqueue { .. }));
@@ -1131,7 +1131,7 @@ async fn messages_for_another_role_are_forwarded_without_being_stored() {
 fn handled_kinds_follow_the_role_table() {
     use crate::messages::MessageKind;
 
-    let roles = [Actor::Committee, Actor::Operator, Actor::Verifier, Actor::Watchtower];
+    let roles = [Actor::Committee, Actor::Operator, Actor::Challenger, Actor::Watchtower];
     // Immediate kinds reach every role's dispatch.
     for kind in
         [MessageKind::GraphSetupAck, MessageKind::RequestNodeInfo, MessageKind::ResponseNodeInfo]
@@ -1147,14 +1147,14 @@ fn handled_kinds_follow_the_role_table() {
         MessageKind::PeginConfirmPartialSig,
     ] {
         assert!(kind.handled_by(&Actor::Committee), "{kind}");
-        for role in [Actor::Operator, Actor::Verifier, Actor::Watchtower] {
+        for role in [Actor::Operator, Actor::Challenger, Actor::Watchtower] {
             assert!(!kind.handled_by(&role), "{kind} for {role}");
         }
     }
     // Graph-phase kinds follow the Graph aggregate's routing table.
-    assert!(!MessageKind::CreateGraph.handled_by(&Actor::Verifier));
+    assert!(!MessageKind::CreateGraph.handled_by(&Actor::Challenger));
     assert!(MessageKind::CreateGraph.handled_by(&Actor::Committee));
-    assert!(MessageKind::GraphFinalize.handled_by(&Actor::Verifier));
+    assert!(MessageKind::GraphFinalize.handled_by(&Actor::Challenger));
     assert!(MessageKind::GraphFinalize.handled_by(&Actor::Watchtower));
 }
 
@@ -1203,9 +1203,9 @@ fn shared_rate_tiers_keep_a_reserve_for_the_committee() {
 #[tokio::test]
 async fn forwarding_for_unregistered_authors_is_budgeted() {
     let local_db = store::create_local_db("sqlite::memory:").await;
-    // A verifier relays committee votes without storing them.
+    // A challenger relays committee votes without storing them.
     let mut gates = TestGates::new(PeerRateLimiter::new(10.0, 1.0, 16));
-    gates.local_actor = Actor::Verifier;
+    gates.local_actor = Actor::Challenger;
     let tier = TierRate { msg_burst: 2, msg_per_sec: 0, byte_burst: 1 << 20, byte_per_sec: 0 };
     gates.rate_limiter = InboundRateLimiter::new(RateLimits {
         unregistered_forward: tier,

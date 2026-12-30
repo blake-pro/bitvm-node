@@ -517,7 +517,7 @@ async fn a_definition_waits_for_its_predecessor_and_pulls_it() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_finalized_pull_runs_while_only_the_operator_copy_is_stored() {
-    let t = start(Actor::Verifier, false).await;
+    let t = start(Actor::Challenger, false).await;
     for (nonce, committee_pre_signed) in [(0, false), (1, true)] {
         let instance_id = Uuid::new_v4();
         let graph_id = t.insert_graph(instance_id, nonce, GraphStatus::OperatorDataPushed).await;
@@ -1240,7 +1240,7 @@ async fn only_the_owning_operator_acts_on_a_withdraw() {
     assert!(t.jobs_of(foreign).await.is_empty());
     t.stop().await;
 
-    let t = start(Actor::Verifier, false).await;
+    let t = start(Actor::Challenger, false).await;
     let instance_id = t.insert_instance(InstanceBridgeInStatus::RelayerL2Minted).await;
     let graph_id = t.insert_graph(instance_id, 0, GraphStatus::OperatorDataPushed).await;
     let init = t.submit(withdraw_init_event(graph_id, "0xv").unwrap()).await;
@@ -1254,7 +1254,7 @@ async fn only_the_owning_operator_acts_on_a_withdraw() {
 async fn a_chain_scan_records_the_stage_and_runs_each_roles_job() {
     let signals = vec![PegoutSignal::PreKickoffSent, PegoutSignal::KickoffSent];
     for (actor, relayer, expected) in [
-        (Actor::Verifier, false, vec![JOB_ENFORCE_PREVIOUS_SLOT, JOB_CHALLENGE_KICKOFF]),
+        (Actor::Challenger, false, vec![JOB_ENFORCE_PREVIOUS_SLOT, JOB_CHALLENGE_KICKOFF]),
         (Actor::Committee, true, vec![JOB_PROCEED_WITHDRAW]),
         (Actor::Committee, false, vec![]),
         (Actor::Watchtower, false, vec![]),
@@ -1284,7 +1284,7 @@ async fn a_chain_scan_records_the_stage_and_runs_each_roles_job() {
         let mut expected: Vec<String> = expected.iter().map(ToString::to_string).collect();
         expected.sort();
         assert_eq!(called, expected, "{actor} relayer={relayer}");
-        if actor == Actor::Verifier {
+        if actor == Actor::Challenger {
             let check = PegoutSignal::decode(&t.job_params(JOB_ENFORCE_PREVIOUS_SLOT)).unwrap();
             assert_eq!(check, PegoutSignal::PreKickoffSent);
         }
@@ -1365,7 +1365,7 @@ async fn a_dead_prekickoff_obsoletes_the_slot_and_every_later_one() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_obsoleted_graph_stays_monitored_and_follows_the_chain() {
-    let t = start(Actor::Verifier, false).await;
+    let t = start(Actor::Challenger, false).await;
     let instance_id = t.insert_instance(InstanceBridgeInStatus::Timeout).await;
     let graph_id = t.insert_graph(instance_id, 1, GraphStatus::Obsoleted).await;
     let taken = Unusable::ConnectorZeroTaken { spent_by: txid(7) };
@@ -1385,7 +1385,7 @@ async fn an_obsoleted_graph_stays_monitored_and_follows_the_chain() {
     t.submit(gone.event(graph_id).unwrap()).await;
     t.wait_status(graph_id, GraphStatus::Obsoleted).await;
     // Its Pre-Kickoff lands: chain progress overrides the projection, and
-    // the verifier checks the previous slot.
+    // the challenger checks the previous slot.
     let prekicked = scan(
         12,
         GraphStatus::Obsoleted,
@@ -1431,10 +1431,10 @@ async fn a_copy_stored_after_its_instance_failed_is_obsoleted_by_its_scan() {
 mod setup_admission_tests;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn reorg_retracts_spends_on_a_verifier() {
+async fn reorg_retracts_spends_on_a_challenger() {
     use GraphStatus::*;
     use client::goat_chain::DisproveTxType;
-    let t = start(Actor::Verifier, false).await;
+    let t = start(Actor::Challenger, false).await;
     let instance = t.insert_instance(InstanceBridgeInStatus::RelayerL2Minted).await;
     let graph = t.insert_graph(instance, 1, Challenge).await;
     for (height, from, to, challenge, d) in [

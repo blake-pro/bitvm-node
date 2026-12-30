@@ -610,10 +610,10 @@ async fn handle_withdraw_disproved_events<'a>(
         if !graph_belongs_to_instance(storage_processor, instance_id, graph_id).await? {
             continue;
         }
-        let (flag, verifier_addr) = reflect_goat_address(Some(event.challenger_addr.clone()));
+        let (flag, challenger_addr) = reflect_goat_address(Some(event.challenger_addr.clone()));
         if !flag {
             warn!(
-                "handle_withdraw_disproved_events failed as cast verifier address failed, detail: {}, {}",
+                "handle_withdraw_disproved_events failed as cast challenger address failed, detail: {}, {}",
                 event.transaction_hash, event.challenger_addr
             );
             continue;
@@ -670,7 +670,7 @@ async fn handle_withdraw_disproved_events<'a>(
             info!(
                 event = "withdraw_disproved",
                 graph_id = %graph_id,
-                challenger = %verifier_addr.unwrap_or_default(),
+                challenger = %challenger_addr.unwrap_or_default(),
                 challenger_reward = %event.challenger_amount_sats,
                 disprover = %disprover_addr.unwrap_or_default(),
                 disprover_reward = %event.disprover_amount_sats,
@@ -845,7 +845,7 @@ async fn handle_post_graph_data_events<'a>(
                 // status just moved past OperatorPresigned, but the copy still lacks the
                 // committee pre-signatures.
                 let pull = if matches!(outcome, GraphStatusTransitionOutcome::NotFound) {
-                    matches!(actor, Actor::Verifier | Actor::Watchtower)
+                    matches!(actor, Actor::Challenger | Actor::Watchtower)
                 } else {
                     stored_definition_committee_pre_signed(storage_processor, &graph_id).await?
                         == Some(false)
@@ -1078,7 +1078,7 @@ mod tests {
     async fn a_posted_graph_unknown_locally_is_pulled_by_the_watching_roles() {
         let (db, _dir) = db().await;
         for (actor, pulled) in [
-            (Actor::Verifier, true),
+            (Actor::Challenger, true),
             (Actor::Watchtower, true),
             (Actor::Operator, false),
             (Actor::Committee, false),
@@ -1138,7 +1138,7 @@ mod tests {
     async fn a_posted_graph_held_only_as_the_operator_copy_is_pulled_finalized() {
         let (db, _dir) = db().await;
         let mut slot = 0;
-        for actor in [Actor::Verifier, Actor::Watchtower, Actor::Operator, Actor::Committee] {
+        for actor in [Actor::Challenger, Actor::Watchtower, Actor::Operator, Actor::Committee] {
             for committee_pre_signed in [false, true] {
                 slot += 1;
                 let (instance_id, graph_id) = stored(&db, slot, committee_pre_signed).await;

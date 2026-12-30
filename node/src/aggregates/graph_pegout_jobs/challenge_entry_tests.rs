@@ -19,7 +19,7 @@ async fn kickoff_challenge_does_not_wait_for_spv_and_preserves_other_gates() {
     let (btc, btc_mock) = client::btc_chain::BTCClient::new_mock_client();
     let (goat, goat_mock) = GOATClient::new_mock_client();
     let deps = JobDeps {
-        actor: Actor::Verifier,
+        actor: Actor::Challenger,
         relayer: false,
         local_db: db,
         btc_client: Arc::new(btc),

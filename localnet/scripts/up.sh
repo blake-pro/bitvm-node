@@ -66,7 +66,7 @@ if ls "$RUN_DIR/overrides"/*.env >/dev/null 2>&1; then "$ROOT/scripts/chaos.sh" 
 # A node whose DB needs a migration the binary cannot apply exits within seconds.
 sleep 5
 dead=()
-for r in committee_0 committee_1 operator_0 verifier_0 watchtower_0; do
+for r in committee_0 committee_1 operator_0 challenger_0 watchtower_0; do
   "$ROOT/scripts/nodes.sh" status "$r" | grep -q 'up(pid' || dead+=("$r")
 done
 if (( ${#dead[@]} )); then

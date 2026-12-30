@@ -315,7 +315,7 @@ mod tests {
     fn every_wire_kind_is_routed_or_immediate() {
         use strum::IntoEnumIterator;
 
-        let roles = [Actor::Committee, Actor::Operator, Actor::Verifier, Actor::Watchtower];
+        let roles = [Actor::Committee, Actor::Operator, Actor::Challenger, Actor::Watchtower];
         for kind in MessageKind::iter() {
             let handled = roles.iter().any(|role| kind.handled_by(role));
             assert!(handled, "{kind} is kept by no role: it would only ever be relayed");

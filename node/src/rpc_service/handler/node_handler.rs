@@ -20,7 +20,7 @@ use store::localdb::NodeQuery;
 /// # Query Parameters
 ///
 /// - `goat_addr`: GOAT address filter (optional) - filters nodes by their GOAT address
-/// - `actor`: Actor type filter (optional) - filters by actor role (Operator, Watchtower, Verifier, All)
+/// - `actor`: Actor type filter (optional) - filters by actor role (Operator, Watchtower, Challenger, All)
 /// - `status`: Status filter (optional) - filters by online/offline status
 /// - `offset`: Pagination offset (default: 0) - number of items to skip
 /// - `limit`: Items per page (default: 10) - maximum number of items to return
@@ -77,10 +77,13 @@ pub async fn get_nodes(
         InputValidator::validate_goat_address(goat_addr, "goat_addr")?;
     }
 
-    // Validate actor field (if provided)
-    if let Some(ref actor) = query_params.actor {
-        InputValidator::validate_actor(actor, "actor")?;
-    }
+    let actor = query_params
+        .actor
+        .as_deref()
+        .map(|name| InputValidator::validate_actor(name, "actor"))
+        .transpose()?
+        .filter(|role| *role != Actor::All)
+        .map(|role| role.to_string());
 
     let mut storage_process = app_state.local_db.acquire().await.api_error("GET_NODES_ERROR")?;
 
@@ -88,7 +91,7 @@ pub async fn get_nodes(
     let (_, goat_addr) = reflect_goat_address(query_params.goat_addr);
     let (nodes, total) = storage_process
         .find_nodes(&NodeQuery {
-            actor: query_params.actor.filter(|actor| actor != Actor::All.to_string().as_str()),
+            actor,
             goat_addr,
             time_threshold: query_params.status.clone().map(|_| time_threshold),
             is_in_time_threshold: query_params
@@ -137,8 +140,8 @@ pub async fn get_nodes(
 ///     "total": 18,
 ///     "online_operators": 8,
 ///     "offline_operators": 2,
-///     "online_verifiers": 3,
-///     "offline_verifiers": 1,
+///     "online_challengers": 3,
+///     "offline_challengers": 1,
 ///     "online_committees": 2,
 ///     "offline_committees": 0,
 ///     "online_watchtowers": 2,

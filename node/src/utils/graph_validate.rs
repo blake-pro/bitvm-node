@@ -581,7 +581,7 @@ mod admission_tests {
         let (goat, _) = GOATClient::new_mock_client();
         let params = admission_parameters(get_network());
         validate_finalized_artifacts(&Actor::Committee, &goat, &params).await.unwrap();
-        assert!(validate_finalized_artifacts(&Actor::Verifier, &goat, &params).await.is_err());
+        assert!(validate_finalized_artifacts(&Actor::Challenger, &goat, &params).await.is_err());
     }
 
     #[tokio::test]

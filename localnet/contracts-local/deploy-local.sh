@@ -150,7 +150,7 @@ cast send "$COMMITTEE" "registerPeerId(bytes)" "$C1_PEER_ID_BYTES" \
   --private-key "$C1_GOAT_PRIVATE_KEY" --rpc-url "$RPC" >/dev/null
 log "registered committee_0 + committee_1 peer ids"
 
-log "== register verifier (2-of-2 committee signatures) =="
+log "== register challenger peer in the verifier set (2-of-2 committee signatures) =="
 VDIGEST=$(cast call "$COMMITTEE" "getAddVerifierDigestNonced(bytes,uint256)(bytes32)" \
   "$VF0_PEER_ID_BYTES" "$VERIFIER_NONCE" --rpc-url "$RPC")
 VS0=$(cast wallet sign --no-hash --private-key "$C0_GOAT_PRIVATE_KEY" "$VDIGEST")
@@ -158,7 +158,7 @@ VS1=$(cast wallet sign --no-hash --private-key "$C1_GOAT_PRIVATE_KEY" "$VDIGEST"
 cast send "$COMMITTEE" "addVerifier(bytes,uint256,bytes[])" \
   "$VF0_PEER_ID_BYTES" "$VERIFIER_NONCE" "[$VS0,$VS1]" \
   --private-key "$DEPLOYER_GOAT_PRIVATE_KEY" --rpc-url "$RPC" >/dev/null
-log "registered verifier_0 peer id (nonce $VERIFIER_NONCE)"
+log "registered challenger_0 peer id (nonce $VERIFIER_NONCE)"
 
 log "== register operator pubkey =="
 # StakeManagement.getRegisterPubkeyDigest binds address(this)+chainid+operator; sign with the operator's

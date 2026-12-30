@@ -184,8 +184,8 @@ impl InputValidator {
                     message: format!(
                         "Invalid tx_name: {tx_name}. Valid values are: cur-pre-kickoff.hex, next-pre-kickoff.hex, \
                         force-skip-kickoff.hex, quick-challenge.hex, challenge-incomplete-kickoff.hex, pegin.hex, \
-                        kickoff.hex, take1.hex, challenge.hex, watchtower-challenge-init.hex, operator-assert.hex, \
-                        verifier-assert.hex, disprove.hex, take2.hex. Use index for verifier-assert.hex and disprove.hex."
+                        kickoff.hex, take1.hex, challenge.hex, watchtower-challenge-init.hex, assert-funding.hex, \
+                        assert-reveal.hex, assert-complete.hex, assert-timeout.hex, disprove.hex, take2.hex. Use index for assert-reveal.hex."
                     ),
                 }),
             )),
@@ -249,18 +249,16 @@ impl InputValidator {
         Ok(())
     }
 
-    /// Validate status field
-    pub fn validate_actor(actor: &str, field_name: &str) -> ValidationResult<()> {
-        if Actor::from_str(actor).is_err() {
-            return Err((
+    pub fn validate_actor(actor: &str, field_name: &str) -> ValidationResult<Actor> {
+        Actor::from_str(actor).map_err(|_| {
+            (
                 StatusCode::BAD_REQUEST,
                 Json(ErrorResponse {
                     error: "INVALID_ACTOR".to_string(),
                     message: format!("{field_name} invalid actor"),
                 }),
-            ));
-        }
-        Ok(())
+            )
+        })
     }
 
     pub fn validate_hex(

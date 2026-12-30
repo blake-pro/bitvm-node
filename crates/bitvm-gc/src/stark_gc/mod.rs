@@ -1,4 +1,4 @@
-//! One public STARK circuit per graph, evaluable by any verifier.
+//! One public STARK circuit per graph, evaluable by any challenger.
 pub mod adapter;
 pub mod input_scheme;
 pub mod publication;
@@ -18,7 +18,7 @@ pub const ENV_ALLOW_MAINNET: &str = "STARK_GC_ALLOW_MAINNET";
 
 /// Require an explicit runtime network and an independently checked graph network that agree.
 ///
-/// With M=1 the verifier cannot tell whether the Operator garbled the right circuit, so mainnet
+/// With M=1 the challenger cannot tell whether the Operator garbled the right circuit, so mainnet
 /// is refused unless [`ENV_ALLOW_MAINNET`] is set.
 pub fn require_network(configured: Option<&str>, graph: Network) -> Result<()> {
     let network = match configured {

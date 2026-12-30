@@ -17,7 +17,7 @@ fn protocol_topics() -> std::collections::HashSet<gossipsub::TopicHash> {
     [
         Actor::Committee,
         Actor::Operator,
-        Actor::Verifier,
+        Actor::Challenger,
         Actor::Watchtower,
         Actor::Publisher,
         Actor::All,

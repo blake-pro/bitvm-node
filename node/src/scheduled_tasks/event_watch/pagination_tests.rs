@@ -109,7 +109,7 @@ async fn history_window_commits_all_pages_or_keeps_its_original_cursor() {
         tokio::time::timeout(
             Duration::from_secs(5),
             fetch_history_events(
-                Actor::Verifier,
+                Actor::Challenger,
                 Arc::new(btc),
                 Arc::new(goat),
                 &db,

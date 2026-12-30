@@ -1193,8 +1193,8 @@ mod tests {
 
     #[test]
     fn routes_follow_the_role_table() {
-        assert_eq!(route_action("CreateGraph", &Actor::Verifier), None);
-        assert_eq!(route_action("GraphFinalize", &Actor::Verifier), Some(JOB_INGEST_FINALIZED));
+        assert_eq!(route_action("CreateGraph", &Actor::Challenger), None);
+        assert_eq!(route_action("GraphFinalize", &Actor::Challenger), Some(JOB_INGEST_FINALIZED));
         assert_eq!(
             route_action("CreateGraph", &Actor::Committee),
             Some(JOB_COMMITTEE_INGEST_GRAPH)
@@ -1217,7 +1217,7 @@ mod tests {
         assert_eq!(phase(None, &Actor::Operator, false), PHASE_SETUP);
         assert_eq!(phase(Some(OperatorPresigned), &Actor::Operator, false), PHASE_COLLECT);
         assert_eq!(phase(Some(OperatorPresigned), &Actor::Committee, false), PHASE_SIGNING);
-        assert_eq!(phase(Some(OperatorPresigned), &Actor::Verifier, false), PHASE_SETUP);
+        assert_eq!(phase(Some(OperatorPresigned), &Actor::Challenger, false), PHASE_SETUP);
         assert_eq!(phase(Some(CommitteePresigned), &Actor::Operator, false), PHASE_DELIVER);
         assert_eq!(phase(Some(CommitteePresigned), &Actor::Committee, true), PHASE_POST);
         assert_eq!(phase(Some(CommitteePresigned), &Actor::Committee, false), PHASE_SIGNED);
@@ -1226,7 +1226,7 @@ mod tests {
             phase_of(Some(OperatorDataPushed), &Actor::Operator, false, true),
             PHASE_KICKOFF
         );
-        assert_eq!(phase(Some(PreKickoff), &Actor::Verifier, false), PHASE_KICKOFF);
+        assert_eq!(phase(Some(PreKickoff), &Actor::Challenger, false), PHASE_KICKOFF);
         assert_eq!(phase(Some(OperatorKickOff), &Actor::Operator, false), PHASE_SETTLEMENT);
         assert_eq!(phase(Some(Challenge), &Actor::Committee, true), PHASE_SETTLEMENT);
         assert_eq!(phase(Some(Obsoleted), &Actor::Operator, false), PHASE_OBSOLETED);
@@ -1248,7 +1248,7 @@ mod tests {
             outbox_id: "o".into(),
             phase_ref: PHASE_SETUP.into(),
             kind: "CreateGraph".into(),
-            actor: "Verifier".into(),
+            actor: "Challenger".into(),
             payload: vec![1, 2, 3],
             ack_set: Some(BTreeMap::from([("p".to_string(), "d".to_string())])),
         })

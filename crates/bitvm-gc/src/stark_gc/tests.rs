@@ -195,7 +195,7 @@ fn isolated_public_transcript() {
     };
     let Ok(role) = std::env::var("STARK_GC_CHILD_ROLE") else {
         let shared = tempfile::tempdir().unwrap();
-        for role in ["operator", "verifier"] {
+        for role in ["operator", "challenger"] {
             let result = Command::new(std::env::current_exe().unwrap())
                 .current_dir(shared.path())
                 .env("STARK_GC_CHILD_ROLE", role)
@@ -223,7 +223,7 @@ fn isolated_public_transcript() {
             )
             .unwrap();
         } else {
-            assert_eq!(role, "verifier");
+            assert_eq!(role, "challenger");
             let (agreed, lock, m, stacks): (Digest, [u8; 20], Manifest, Vec<Vec<Vec<u8>>>) =
                 bincode::deserialize(&fs::read(transcript).unwrap()).unwrap();
             let v = accept(NET, &g, &c, &m, agreed, lock, names.map(|f| File::open(f).unwrap()))

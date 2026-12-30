@@ -10,8 +10,8 @@ mine 1; K=$(tip)
 wait_all graph "$gid" OperatorKickOff 180 || exit 1
 mine 1
 wait_log committee_0 "$gid.*proceedWithdraw sent\|proceedWithdraw sent.*$gid" 180 || { engine_summary; exit 1; }
-log "challenging from the verifier while tip=$(tip) (< K+2=$((K+2)))"
-( set -a; source "$CLI_ENV/verifier.env"; set +a; "$BIN_DIR/challenge" --rpc-url "$(rpc_url verifier_0)" --graph-id "$gid" 2>&1 | tail -2 )
+log "challenger_0 submitting Challenge at tip=$(tip) (< K+2=$((K+2)))"
+( set -a; source "$CLI_ENV/challenger.env"; set +a; "$BIN_DIR/challenge" --rpc-url "$(rpc_url challenger_0)" --graph-id "$gid" 2>&1 | tail -2 )
 wait_mempool 60 || exit 1
 mine 1
 wait_log operator_0 "$gid.*Watchtower-Challenge-Init broadcast\|Watchtower-Challenge-Init broadcast.*$gid" 240 || { engine_summary; exit 1; }
@@ -23,14 +23,14 @@ mine 1
 wait_log operator_0 "$gid.*Operator-Challenge-ACK broadcast\|Operator-Challenge-ACK broadcast.*$gid" 240 || { engine_summary; exit 1; }
 wait_mempool 60 || exit 1
 mine 1
-# commit-pubin needs the watchtower challenge buried 2 blocks (= verifier commit timeout at W+3): keep the
-# verifier out of the race, as the runbook does.
-"$ROOT/scripts/nodes.sh" stop verifier_0 >/dev/null 2>&1; log "verifier_0 stopped for the pubin block"
+# commit-pubin needs the watchtower challenge buried 2 blocks (= challenger commit timeout at W+3): keep the
+# challenger out of the race, as the runbook does.
+"$ROOT/scripts/nodes.sh" stop challenger_0 >/dev/null 2>&1; log "challenger_0 stopped for the pubin block"
 mine 1; log "tip $(tip) = W+3"
-wait_log operator_0 "$gid.*Operator-Commit-Pubin broadcast\|Operator-Commit-Pubin broadcast.*$gid" 240 || { engine_summary; NODES_SH start verifier_0 >/dev/null 2>&1; exit 1; }
+wait_log operator_0 "$gid.*Operator-Commit-Pubin broadcast\|Operator-Commit-Pubin broadcast.*$gid" 240 || { engine_summary; NODES_SH start challenger_0 >/dev/null 2>&1; exit 1; }
 wait_mempool 60 || exit 1
 mine 1
-NODES_SH start verifier_0 >/dev/null 2>&1
+NODES_SH start challenger_0 >/dev/null 2>&1
 wait_log operator_0 "$gid.*Reveal batch broadcast" 900 || { engine_summary; exit 1; }
 # Each block can include only part of the Reveal set.
 for i in $(seq 1 10); do
@@ -39,7 +39,7 @@ for i in $(seq 1 10); do
 done
 wait_log operator_0 "$gid.*Complete broadcast" 300 || { engine_summary; exit 1; }
 mine 1
-  wait_log verifier_0 "$gid.*valid proof and matching public inputs\|valid proof and matching public inputs.*$gid" 240 || { engine_summary; exit 1; }
+  wait_log challenger_0 "$gid.*valid proof and matching public inputs\|valid proof and matching public inputs.*$gid" 240 || { engine_summary; exit 1; }
   for i in $(seq 1 15); do
     if fresh_log operator_0 | grep -q "Take-2 broadcast"; then break; fi
     sleep 20; mine 1

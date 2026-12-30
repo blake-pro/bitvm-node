@@ -3,7 +3,7 @@
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 source "$ROOT/scripts/localnet.env"
-ROLES=(committee_0 committee_1 operator_0 verifier_0 watchtower_0)
+ROLES=(committee_0 committee_1 operator_0 challenger_0 watchtower_0)
 role=${1:-all}; since=${3:-10m}; [[ ${2:-} == -s ]] && since=$3
 role_idx() { local i; for i in "${!ROLES[@]}"; do [[ ${ROLES[$i]} == "$1" ]] && { echo "$i"; return; }; done; echo 0; }
 now=$(date +%s)

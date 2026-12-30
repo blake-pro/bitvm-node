@@ -31,10 +31,10 @@ use std::collections::{HashMap, HashSet};
 
 use bitcoin::{Amount, Txid};
 use bitvm_lib::actors::Actor;
-use bitvm_lib::keys::{VerifierMasterKey, WatchtowerMasterKey};
+use bitvm_lib::challenger::*;
+use bitvm_lib::keys::{ChallengerMasterKey, WatchtowerMasterKey};
 use bitvm_lib::operator::*;
 use bitvm_lib::types::BitvmGcGraph;
-use bitvm_lib::verifier::*;
 use client::goat_chain::{DisproveTxType, WithdrawStatus};
 use goat::transactions::base::output_topology;
 use goat::transactions::pre_signed::PreSignedTransaction;
@@ -536,7 +536,7 @@ async fn slot_facts(
     Ok(facts)
 }
 
-// ---------------------------------------------------------------- verifier
+// ---------------------------------------------------------------- challenger
 
 /// Pre-Kickoff-N is on chain: the previous slot must have been kicked off and
 /// settled, or skipped. Force-Skip it if Kickoff-(N−1) never appeared,
@@ -625,7 +625,7 @@ async fn enforce_previous_slot(deps: &JobDeps, graph: &BitvmGcGraph) -> Result<S
         if !previous.committee_pre_signed() {
             return Step::retry("previous graph has no committee pre-signatures", 600);
         }
-        let txid = verifier_force_skip_kickoff(btc, &previous).await?;
+        let txid = challenger_force_skip_kickoff(btc, &previous).await?;
         info!(event = "graph_punish", graph_id = %previous_row.graph_id, txid = %txid, "Force-Skip-Kickoff broadcast");
         return broadcast_pending(deps, &format!("Force-Skip-Kickoff {txid}"));
     }
@@ -640,7 +640,7 @@ async fn enforce_previous_slot(deps: &JobDeps, graph: &BitvmGcGraph) -> Result<S
     if !previous.committee_pre_signed() {
         return Step::retry("previous graph has no committee pre-signatures", 600);
     }
-    let txid = verifier_quick_challenge(btc, &previous).await?;
+    let txid = challenger_quick_challenge(btc, &previous).await?;
     info!(event = "graph_punish", graph_id = %previous_row.graph_id, txid = %txid, "Quick-Challenge broadcast");
     broadcast_pending(deps, &format!("Quick-Challenge {txid}"))
 }
@@ -875,8 +875,8 @@ async fn disprove(deps: &JobDeps, graph: &BitvmGcGraph, complete: Txid) -> Resul
     let btc = &deps.btc_client;
     let p = &graph.publication;
     let d = p.connector_d();
-    if deps.actor != Actor::Verifier || complete != d.txid {
-        return Step::ignore("expected a verifier and the graph's Complete");
+    if deps.actor != Actor::Challenger || complete != d.txid {
+        return Step::ignore("expected a challenger and the graph's Complete");
     }
     if !tx_confirmed(btc, &complete).await? {
         return after_blocks(deps, "Complete disconnected", 1);
@@ -938,7 +938,7 @@ async fn disprove(deps: &JobDeps, graph: &BitvmGcGraph, complete: Txid) -> Resul
             }
         }
     };
-    let key = VerifierMasterKey::new(get_bitvm_key()?).master_keypair();
+    let key = ChallengerMasterKey::new(get_bitvm_key()?).master_keypair();
     let address = node_p2wsh_address(get_network(), &key.public_key().into());
     let rate = get_fee_rate(btc).await?.max(1.0);
     let base = if label.is_some() { 220 } else { 60_000 };

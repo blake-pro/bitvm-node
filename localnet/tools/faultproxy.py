@@ -32,7 +32,7 @@ import struct
 import sys
 import time
 
-ROLES = ["committee_0", "committee_1", "operator_0", "verifier_0", "watchtower_0"]
+ROLES = ["committee_0", "committee_1", "operator_0", "challenger_0", "watchtower_0"]
 PORT_BASE = int(os.environ.get("PORT_BASE", "22000"))
 BACKENDS = [("btc", PORT_BASE + 2), ("goat", PORT_BASE + 545), ("graph", PORT_BASE + 800), ("proof", PORT_BASE + 950)]
 BASE_PORT = PORT_BASE + 960

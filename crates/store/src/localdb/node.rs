@@ -252,9 +252,9 @@ impl StorageProcessor<'_> {
         for record in records {
             res.total += record.total;
             match record.actor.as_str() {
-                "Verifier" => {
-                    res.offline_verifiers += record.offline;
-                    res.online_verifiers += record.online;
+                "Challenger" => {
+                    res.offline_challengers += record.offline;
+                    res.online_challengers += record.online;
                 }
                 "Operator" => {
                     (res.offline_operators, res.online_operators) = (record.offline, record.online);

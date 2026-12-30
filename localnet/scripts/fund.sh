@@ -46,7 +46,7 @@ fund_role_min() { # $1 addr  $2 min(btc)  $3 label
   local sats; sats=$(btc_sats "$1"); local need; need=$(awk "BEGIN{print int($2*100000000)}")
   if (( sats < need )); then fund_btc "$1" "$2" "$3"; else echo "  skip $3 (already $sats sats)"; fi
 }
-fund_role_min "$VF0_BTC_FUNDING_ADDRESS_REGTEST"  "$VF_BTC"   verifier_0
+fund_role_min "$VF0_BTC_FUNDING_ADDRESS_REGTEST"  "$VF_BTC"   challenger_0
 fund_role_min "$WT0_BTC_FUNDING_ADDRESS_REGTEST"  "$WT_BTC"   watchtower_0
 fund_role_min "$USER0_BTC_FUNDING_ADDRESS_REGTEST" "$USER_BTC" user_0
 # committee_0/1 need no BTC.
@@ -57,7 +57,7 @@ if (( sent )); then
 fi
 
 echo "==== balances ===="
-for pair in "OP0:operator_0" "VF0:verifier_0" "WT0:watchtower_0" "USER0:user_0"; do
+for pair in "OP0:operator_0" "VF0:challenger_0" "WT0:watchtower_0" "USER0:user_0"; do
   p="${pair%%:*}"; role="${pair##*:}"; var="${p}_BTC_FUNDING_ADDRESS_REGTEST"; a="${!var}"
   printf '  %-13s %s sats in %s UTXOs\n' "$role" "$(btc_sats "$a")" "$(btc_count "$a")"
 done

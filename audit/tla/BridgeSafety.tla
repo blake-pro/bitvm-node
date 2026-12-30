@@ -56,7 +56,7 @@ PublishAck ==
     /\ UNCHANGED <<net, h, proofValid, watchtower, e, f, d, completeAt>>
 
 (* Action: an optional watchtower challenge confirms. No honest WT is    *)
-(* assumed: one honest verifier must still protect against invalid proof. *)
+(* assumed. One honest challenger must still block an invalid proof.     *)
 PublishWatchtowerChallenge ==
     /\ watchtower = "open" /\ watchtower' = "challenged" /\ branchAt' = h
     /\ UNCHANGED <<net, h, proofValid, ack, e, f, d, completeAt>>
@@ -74,7 +74,7 @@ PublishPubin ==
     /\ e = "open" /\ e' = "committed"
     /\ UNCHANGED <<net, h, proofValid, watchtower, ack, branchAt, f, d, completeAt>>
 
-(* Actions: honest verifier defences, confirmed at h.                     *)
+(* Actions: honest challenger defences, confirmed at h.                   *)
 CommitTimeout ==
     /\ CommitTimeoutEnabled
     /\ e' = "timeout" /\ f' = "timeout"

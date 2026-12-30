@@ -66,7 +66,7 @@ fn add_change_or_anchor_output(
 /// return (tx, false) if change output is added or no output is added, challenger can directly broadcast it
 pub fn build_force_skip_kickoff_tx(
     graph: &BitvmGcGraph,
-    verifier_receive_address: Address,
+    challenger_receive_address: Address,
     fee_rate: f64,
 ) -> Result<(Transaction, bool)> {
     if !graph.operator_pre_signed() {
@@ -81,7 +81,7 @@ pub fn build_force_skip_kickoff_tx(
     let anchor_added = add_change_or_anchor_output(
         &mut tx,
         total_input_amount,
-        verifier_receive_address,
+        challenger_receive_address,
         fee_rate,
     )?;
     Ok((tx, anchor_added))
@@ -91,7 +91,7 @@ pub fn build_force_skip_kickoff_tx(
 /// return (tx, false) if change output is added or no output is added, challenger can directly broadcast it
 pub fn build_quick_challenge_tx(
     graph: &BitvmGcGraph,
-    verifier_receive_address: Address,
+    challenger_receive_address: Address,
     fee_rate: f64,
 ) -> Result<(Transaction, bool)> {
     if !graph.operator_pre_signed() {
@@ -106,7 +106,7 @@ pub fn build_quick_challenge_tx(
     let anchor_added = add_change_or_anchor_output(
         &mut tx,
         total_input_amount,
-        verifier_receive_address,
+        challenger_receive_address,
         fee_rate,
     )?;
     Ok((tx, anchor_added))
@@ -116,7 +116,7 @@ pub fn build_quick_challenge_tx(
 /// return (tx, false) if change output is added or no output is added, challenger can directly broadcast it
 pub fn build_challenge_incomplete_kickoff_tx(
     graph: &BitvmGcGraph,
-    verifier_receive_address: Address,
+    challenger_receive_address: Address,
     fee_rate: f64,
 ) -> Result<(Transaction, bool)> {
     if !graph.operator_pre_signed() {
@@ -128,7 +128,7 @@ pub fn build_challenge_incomplete_kickoff_tx(
     let anchor_added = add_change_or_anchor_output(
         &mut tx,
         total_input_amount,
-        verifier_receive_address,
+        challenger_receive_address,
         fee_rate,
     )?;
     Ok((tx, anchor_added))

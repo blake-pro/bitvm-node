@@ -1737,7 +1737,7 @@ mod tests {
             route_action("PeginConfirmPartialSig", &Actor::Committee),
             Some(JOB_INGEST_PEGIN_CONFIRM_PARTIAL_SIG)
         );
-        for actor in [Actor::Operator, Actor::Verifier, Actor::Watchtower, Actor::All] {
+        for actor in [Actor::Operator, Actor::Challenger, Actor::Watchtower, Actor::All] {
             assert!(!engine_handles("PeginConfirmNonce", &actor), "{actor}");
         }
         assert!(!engine_handles("NonceGeneration", &Actor::Committee));

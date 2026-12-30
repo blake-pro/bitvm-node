@@ -1,5 +1,6 @@
 //! The peer registry: which peers are committee members, verifiers or
 //! operators on chain, with the budgets of the lookups that keep it current.
+//! Verifier registration controls P2P admission independently of the Challenger role.
 
 use anyhow::Result;
 use libp2p::PeerId;

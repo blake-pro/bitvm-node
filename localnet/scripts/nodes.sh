@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Manage the 5 bitvm-noded processes of the localnet.
 #   scripts/nodes.sh start|stop|restart|status [role...]
-# roles: committee_0 committee_1 operator_0 verifier_0 watchtower_0 (default: all)
+# roles: committee_0 committee_1 operator_0 challenger_0 watchtower_0 (default: all)
 #
 # Safety: only ever signals a PID recorded in run/nodes/<role>.pid whose /proc
 # cmdline actually points at $BIN_DIR/bitvm-noded -- never a stray bitvm-noded of
@@ -10,7 +10,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 source "$ROOT/scripts/localnet.env"
 
-ROLES=(committee_0 committee_1 operator_0 verifier_0 watchtower_0)
+ROLES=(committee_0 committee_1 operator_0 challenger_0 watchtower_0)
 PIDDIR="$RUN_DIR/nodes"; mkdir -p "$PIDDIR" "$LOGS_DIR/nodes"
 NODE_BIN="$BIN_DIR/bitvm-noded"
 TERM_WAIT=25   # seconds to wait for graceful shutdown before SIGKILL

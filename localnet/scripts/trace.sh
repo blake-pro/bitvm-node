@@ -6,7 +6,7 @@
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 source "$ROOT/scripts/localnet.env"
-ROLES=(committee_0 committee_1 operator_0 verifier_0 watchtower_0)
+ROLES=(committee_0 committee_1 operator_0 challenger_0 watchtower_0)
 id=${1:?instance or graph id}; shift
 since=6h n=300 all=""
 while getopts 's:n:a' o; do case $o in s) since=$OPTARG;; n) n=$OPTARG;; a) all=-a;; *) exit 2;; esac; done

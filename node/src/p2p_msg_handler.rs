@@ -913,7 +913,7 @@ mod tests {
                 bootnodes,
                 topic_names: vec![
                     Actor::Committee.to_string(),
-                    Actor::Verifier.to_string(),
+                    Actor::Challenger.to_string(),
                     Actor::Operator.to_string(),
                     Actor::Watchtower.to_string(),
                     Actor::All.to_string(),
@@ -1292,7 +1292,7 @@ mod tests {
         });
         let (recorder, recorder_cancel) = (Recorder { received: received.clone() }, cancel.clone());
         tokio::spawn(async move {
-            recorder_manager.run(Actor::Verifier, recorder, recorder_cancel).await.unwrap();
+            recorder_manager.run(Actor::Challenger, recorder, recorder_cancel).await.unwrap();
         });
 
         let scenario = async {

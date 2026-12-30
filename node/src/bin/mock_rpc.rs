@@ -48,7 +48,7 @@ struct Opts {
     db_path: Option<String>,
 
     /// Current node role exposed through AppState.
-    #[arg(long, default_value = "Verifier", value_parser = parse_actor)]
+    #[arg(long, default_value = "Challenger", value_parser = parse_actor)]
     actor: Actor,
 }
 

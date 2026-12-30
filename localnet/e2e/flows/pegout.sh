@@ -18,7 +18,7 @@ mine 1
 wait_all graph "$gid" OperatorKickOff 180 || exit 1
 mine 1
 wait_log committee_0 "$gid.*proceedWithdraw sent\|proceedWithdraw sent.*$gid" 180 || { engine_summary; exit 1; }
-log "verifier verdicts: $(grep -h "graph_job" "$LOGS_DIR/nodes/verifier_0.log" | grep "$gid" | grep -oE 'note=[^ ]*.*' | tail -3 | cut -c1-160 | tr '\n' '|')"
+log "challenger verdicts: $(grep -h "graph_job" "$LOGS_DIR/nodes/challenger_0.log" | grep "$gid" | grep -oE 'note=[^ ]*.*' | tail -3 | cut -c1-160 | tr '\n' '|')"
 mine 2
 wait_log operator_0 "$gid.*Take-1 broadcast\|Take-1 broadcast.*$gid" 240 || { engine_summary; exit 1; }
 wait_mempool 60 || exit 1

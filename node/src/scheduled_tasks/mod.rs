@@ -538,9 +538,9 @@ mod tests {
         for failed in [false, true] {
             let registry = Arc::new(Mutex::new(libp2p_metrics::Registry::default()));
             let metrics = MetricsState::new(registry.clone());
-            run_bitcoin_scans(&Actor::Verifier, &db, &btc, &goat, &metrics, &engine).await;
+            run_bitcoin_scans(&Actor::Challenger, &db, &btc, &goat, &metrics, &engine).await;
             let outcome = run_with_history_check(
-                Actor::Verifier,
+                Actor::Challenger,
                 &db,
                 btc.clone(),
                 goat.clone(),
@@ -573,11 +573,11 @@ mod tests {
         }
         let registry = Arc::new(Mutex::new(libp2p_metrics::Registry::default()));
         let metrics = MetricsState::new(registry.clone());
-        run_bitcoin_scans(&Actor::Verifier, &db, &btc, &goat, &metrics, &engine).await;
+        run_bitcoin_scans(&Actor::Challenger, &db, &btc, &goat, &metrics, &engine).await;
         let result = tokio::time::timeout(
             Duration::from_millis(100),
             run_with_history_check(
-                Actor::Verifier,
+                Actor::Challenger,
                 &db,
                 btc.clone(),
                 goat.clone(),
@@ -595,7 +595,7 @@ mod tests {
         // A failure must override a normal history deferral in the aggregate outcome.
         db.conn.close().await;
         let outcome =
-            run_with_history_check(Actor::Verifier, &db, btc, goat, &metrics, &engine, async {
+            run_with_history_check(Actor::Challenger, &db, btc, goat, &metrics, &engine, async {
                 Ok(true)
             })
             .await

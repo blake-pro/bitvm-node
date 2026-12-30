@@ -16,9 +16,9 @@ The legend explains the signature notation.
   competing path.
 - **Claims:** Take-1 reimburses the Operator after A's CSV delay. Take-2 requires
   C0, D, F and G and must satisfy both D's and F's CSV delays.
-- **Disputes:** Watchtower and Verifier branches prevent claims by spending
-  required outputs. Verifier-Assert is also called ChallengeAssert;
-  Pubin-Disprove spends D directly.
+- **Disputes:** Watchtowers and Challengers can block claims by spending
+  required outputs. After Assert-Complete, a Challenger can spend D with
+  a Disprove transaction.
 
 ## Roles
 
@@ -26,14 +26,19 @@ The legend explains the signature notation.
 |------|----------------|
 | Committee | Presign transactions and endorse peg-ins and graphs |
 | Operator | Build graphs, publish assertions, and execute claims |
-| Verifier | Challenge kickoffs, verify assertions, and submit disproofs |
+| Challenger | Challenge kickoffs, verify assertions, and submit disproofs |
 | Watchtower | Monitor Bitcoin and submit Watchtower challenges |
 | Relayer | Committee mode that posts data to GOAT and serves graph requests |
+
+Set `ACTOR=Challenger` to run a Challenger. The old `Verifier` name is accepted
+in configuration, message payloads and node queries. The role topic is now
+`Challenger`. The node overview reports `online_challengers` and
+`offline_challengers`. The database migration renames existing node records.
 
 ## Graph setup and disputes
 
 The Operator sends `CreateGraph` directly to the Committee for presigning.
-Setup requires no online Verifier. Any Verifier can receive `GraphFinalize`
+Setup requires no online Challenger. Any Challenger can receive `GraphFinalize`
 or fetch the finalized graph later, validate it, and challenge an eligible
 kickoff or disprove an invalid assertion.
 
@@ -43,9 +48,9 @@ remaining Taproot roots. It checks chain bindings, transaction policy and
 signatures without a circuit tape, GC directory or artifact source.
 Endorsements do not guarantee that artifacts are available or that the
 circuit was garbled correctly. Both checks are deferred to phase two.
-Missing or invalid artifacts can prevent a Verifier from evaluating a dispute.
+Missing or invalid artifacts can prevent a Challenger from evaluating a dispute.
 
-Each graph commits to one public STARK GC manifest. Verifiers need the matching
+Each graph commits to one public STARK GC manifest. Challengers need the matching
 circuit tape and public artifacts. Set `STARK_GC_SOURCE_DIR` to the public
 artifact directory to import them into a separate local `STARK_GC_DIR`.
 The new graph parameters and V2 endorsement digest are incompatible with

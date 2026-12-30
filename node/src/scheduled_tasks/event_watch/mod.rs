@@ -479,7 +479,7 @@ pub async fn run_watch_event_task(
             })],
         ),
         (
-            Actor::Verifier,
+            Actor::Challenger,
             vec![WatchEventConfig::Gateway(TheGraphConfig {
                 address: gateway_contract,
                 the_graph_url: get_goat_gateway_the_graph_urls_from_env(),

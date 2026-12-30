@@ -97,7 +97,7 @@ pub async fn save_node_info(local_db: &LocalDB, node_info: &NodeInfo) -> Result<
     storage_process
         .upsert_node(&Node {
             peer_id: node_info.peer_id.clone(),
-            actor: node_info.actor.clone(),
+            actor: Actor::from_str(&node_info.actor)?.to_string(),
             node_name: node_info.node_name.clone(),
             goat_addr: node_info.goat_addr.clone(),
             btc_pub_key: node_info.btc_pub_key.clone(),

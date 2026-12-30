@@ -144,7 +144,7 @@ async fn mock_app_state() -> anyhow::Result<Arc<rpc_service::AppState>> {
     let metrics_state = MetricsState::new(Arc::new(Mutex::new(Registry::default())));
     rpc_service::AppState::create_arc_mock_app_state(
         local_db,
-        Actor::Verifier,
+        Actor::Challenger,
         generate_local_key().public().to_peer_id().to_string(),
         metrics_state,
     )
@@ -239,7 +239,7 @@ async fn debug_routes_follow_rpc_debug_endpoints_feature() -> Result<(), Box<dyn
 
     let status = client.get(format!("http://{addr}/v1/debug/status")).send().await?;
     let engine = client.get(format!("http://{addr}/v1/debug/engine")).send().await?;
-    let verifier_challenge =
+    let legacy_challenge =
         client.post(format!("http://{addr}/v1/graphs/{id}/send-verifier-challenge")).send().await?;
 
     if cfg!(feature = "rpc-debug-endpoints") {
@@ -248,11 +248,11 @@ async fn debug_routes_follow_rpc_debug_endpoints_feature() -> Result<(), Box<dyn
         assert_eq!(engine.status().as_u16(), 404);
         let engine_body: Value = engine.json().await?;
         assert_eq!(engine_body["error"], "ENGINE_UNAVAILABLE");
-        assert_eq!(verifier_challenge.status().as_u16(), 404);
+        assert_eq!(legacy_challenge.status().as_u16(), 404);
     } else {
         assert_eq!(status.status().as_u16(), 404);
         assert_eq!(engine.status().as_u16(), 404);
-        assert_eq!(verifier_challenge.status().as_u16(), 404);
+        assert_eq!(legacy_challenge.status().as_u16(), 404);
     }
 
     cancellation_token.cancel();
@@ -440,7 +440,7 @@ async fn test_nodes_api() -> Result<(), Box<dyn std::error::Error>> {
     let mut nodes = Vec::<Node>::new();
     let (_, public_key) = Secp256k1::new().generate_keypair(&mut rand::thread_rng());
     let pub_key = public_key.to_string();
-    let actor = Actor::Verifier;
+    let actor = Actor::Challenger;
     nodes.push(Node {
         peer_id: generate_local_key().public().to_peer_id().to_string(),
         actor: actor.to_string(),
@@ -483,7 +483,7 @@ async fn test_nodes_api() -> Result<(), Box<dyn std::error::Error>> {
         listener,
         AppState::create_arc_app_state(
             local_db.clone(),
-            Actor::Verifier,
+            Actor::Challenger,
             generate_local_key().public().to_peer_id().to_string(),
             MetricsState::new(Arc::new(Mutex::new(Registry::default()))),
             None,
@@ -492,20 +492,22 @@ async fn test_nodes_api() -> Result<(), Box<dyn std::error::Error>> {
         CancellationToken::new(),
     ));
     sleep(Duration::from_secs(3)).await;
+    let get_node = |role: &str| ApiTestItem {
+        tag: format!("{} get {role} node", routes::v1::NODES_BASE),
+        url: format!("http://{addr}{}?actor={role}", routes::v1::NODES_BASE),
+        json_payload: None,
+        method: Method::GET,
+        expe_res: true,
+        resp_validation: Some(Box::new(|text| {
+            matches!(
+                serde_json::from_str::<NodeListResponse>(&text),
+                Ok(resp) if resp.nodes.len() == 1 && resp.nodes[0].actor == "Challenger"
+            )
+        })),
+    };
     let api_test_items = [
-        ApiTestItem {
-            tag: format!("{} get node", routes::v1::NODES_BASE),
-            url: format!("http://{addr}{}?actor={}", routes::v1::NODES_BASE, actor),
-            json_payload: None,
-            method: Method::GET,
-            expe_res: true,
-            resp_validation: Some(Box::new(|text| -> bool {
-                matches!(
-                    serde_json::from_str::<NodeListResponse>(&text),
-                    Ok(node_resp) if node_resp.nodes.len() == 1
-                )
-            })),
-        },
+        get_node("Challenger"),
+        get_node("Verifier"),
         ApiTestItem {
             tag: format!("{} get node overview", routes::v1::NODES_OVERVIEW),
             url: format!("http://{addr}{}", routes::v1::NODES_OVERVIEW),
@@ -515,7 +517,7 @@ async fn test_nodes_api() -> Result<(), Box<dyn std::error::Error>> {
             resp_validation: Some(Box::new(|text| -> bool {
                 matches!(
                     serde_json::from_str::<NodeOverViewResponse>(&text),
-                    Ok(node_overview) if node_overview.nodes_overview.online_verifiers == 1 &&
+                    Ok(node_overview) if node_overview.nodes_overview.online_challengers == 1 &&
                     node_overview.nodes_overview.online_committees == 1
                 )
             })),
@@ -530,7 +532,7 @@ async fn test_bitvm_api() -> Result<(), Box<dyn std::error::Error>> {
     init(None);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?.to_string();
-    let actor = Actor::Verifier;
+    let actor = Actor::Challenger;
     let local_key = generate_local_key();
     let peer_id = local_key.public().to_peer_id().to_string();
     let local_db = create_local_db(&temp_sqlite_db_path()).await;

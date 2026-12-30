@@ -7,13 +7,13 @@ use anyhow::{Result, anyhow, bail};
 use bitcoin::hashes::Hash;
 use bitcoin::key::Keypair;
 use bitcoin::{Address, Amount, EcdsaSighashType, OutPoint, TxOut, Txid};
-use bitvm_lib::keys::{OperatorMasterKey, VerifierMasterKey, WatchtowerMasterKey};
+use bitvm_lib::challenger::*;
+use bitvm_lib::keys::{ChallengerMasterKey, OperatorMasterKey, WatchtowerMasterKey};
 use bitvm_lib::operator::*;
 use bitvm_lib::timelocks::default_timelock_config;
 use bitvm_lib::types::{
     BitvmGcGraph, BitvmGcGraphParameters, BitvmGcInstanceParameters, PrekickoffParameters,
 };
-use bitvm_lib::verifier::*;
 
 use client::{btc_chain::BTCClient, goat_chain::GOATClient};
 use goat::connectors::{
@@ -35,14 +35,17 @@ use super::graph_validate::{
     challenge_amount, prekickoff_fee_amount, validate_watchtower_registry_selection,
 };
 
-pub async fn verifier_force_skip_kickoff(client: &BTCClient, graph: &BitvmGcGraph) -> Result<Txid> {
-    let verifier_master_key = VerifierMasterKey::new(get_bitvm_key()?);
-    let verifier_master_keypair = verifier_master_key.master_keypair();
-    let verifier_receive_address =
-        node_p2wsh_address(get_network(), &verifier_master_keypair.public_key().into());
+pub async fn challenger_force_skip_kickoff(
+    client: &BTCClient,
+    graph: &BitvmGcGraph,
+) -> Result<Txid> {
+    let challenger_master_key = ChallengerMasterKey::new(get_bitvm_key()?);
+    let challenger_master_keypair = challenger_master_key.master_keypair();
+    let challenger_receive_address =
+        node_p2wsh_address(get_network(), &challenger_master_keypair.public_key().into());
     let fee_rate = get_fee_rate(client).await?;
     let (force_skip_kickoff_tx, anchor_added) =
-        build_force_skip_kickoff_tx(graph, verifier_receive_address, fee_rate)?;
+        build_force_skip_kickoff_tx(graph, challenger_receive_address, fee_rate)?;
     if anchor_added {
         let anchor_vout = force_skip_kickoff_tx.output.len() as u64 - 1;
         let force_skip_kickoff_tx_total_input_amount =
@@ -66,14 +69,14 @@ pub async fn verifier_force_skip_kickoff(client: &BTCClient, graph: &BitvmGcGrap
     Ok(force_skip_kickoff_tx.compute_txid())
 }
 
-pub async fn verifier_quick_challenge(client: &BTCClient, graph: &BitvmGcGraph) -> Result<Txid> {
-    let verifier_master_key = VerifierMasterKey::new(get_bitvm_key()?);
-    let verifier_master_keypair = verifier_master_key.master_keypair();
-    let verifier_receive_address =
-        node_p2wsh_address(get_network(), &verifier_master_keypair.public_key().into());
+pub async fn challenger_quick_challenge(client: &BTCClient, graph: &BitvmGcGraph) -> Result<Txid> {
+    let challenger_master_key = ChallengerMasterKey::new(get_bitvm_key()?);
+    let challenger_master_keypair = challenger_master_key.master_keypair();
+    let challenger_receive_address =
+        node_p2wsh_address(get_network(), &challenger_master_keypair.public_key().into());
     let fee_rate = get_fee_rate(client).await?;
     let (quick_challenge_tx, anchor_added) =
-        build_quick_challenge_tx(graph, verifier_receive_address, fee_rate)?;
+        build_quick_challenge_tx(graph, challenger_receive_address, fee_rate)?;
     if anchor_added {
         let anchor_vout = quick_challenge_tx.output.len() as u64 - 1;
         let quick_challenge_tx_total_input_amount =
@@ -411,12 +414,12 @@ pub async fn operator_kickoff(btc_client: &BTCClient, graph: &mut BitvmGcGraph) 
 
 pub async fn send_challenge_tx(btc_client: &BTCClient, graph: &BitvmGcGraph) -> Result<Txid> {
     let (mut challenge_tx, _) = export_challenge_tx(graph)?;
-    let challenge_keypair = VerifierMasterKey::new(get_bitvm_key()?).master_keypair();
-    let verifier_evm_address = get_node_goat_address()
+    let challenge_keypair = ChallengerMasterKey::new(get_bitvm_key()?).master_keypair();
+    let challenger_evm_address = get_node_goat_address()
         .ok_or_else(|| anyhow::anyhow!("failed to get node goat address".to_string()))?;
     challenge_tx.output.push(bitcoin::TxOut {
         value: Amount::ZERO,
-        script_pubkey: generate_opreturn_script(verifier_evm_address.to_vec()),
+        script_pubkey: generate_opreturn_script(challenger_evm_address.to_vec()),
     });
     let connector_a_input = graph
         .kickoff

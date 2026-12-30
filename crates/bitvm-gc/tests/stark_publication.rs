@@ -323,9 +323,9 @@ fn exercise(core: Option<&Core>) {
     assert!(compact.reveal_stacks(&wrong).is_err());
     let d = tx_output_input(&complete, 0).unwrap();
     let dp = d.outpoint;
-    // Either verifier can spend the same D output with the public evidence.
-    let [mut reject, other_reject] = [key(7), key(8)].map(|verifier| {
-        let script = bitcoin::ScriptBuf::new_p2pk(&PublicKey::new(verifier.public_key()));
+    // Either challenger can spend the same D output with the public evidence.
+    let [mut reject, other_reject] = [key(7), key(8)].map(|challenger| {
+        let script = bitcoin::ScriptBuf::new_p2pk(&PublicKey::new(challenger.public_key()));
         let payout =
             TxOut { value: d.amount - Amount::from_sat(500), script_pubkey: script.to_p2wsh() };
         p.disprove(Evidence::Reject(label), &[], payout).unwrap()

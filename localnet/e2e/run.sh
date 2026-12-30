@@ -16,7 +16,7 @@ E="$ROOT/e2e"; CHAOS="$ROOT/scripts/chaos.sh"
 CASE_TIMEOUT=${E2E_CASE_TIMEOUT:-1200}
 TIER=stark
 RUN_ID=$(date -u +%Y%m%dT%H%M%SZ); RUN="$RESULTS_DIR/$RUN_ID"; mkdir -p "$RUN"; touch "$RUN/.start"
-CASES_ALL=(pegin_happy pegout_happy challenge_take2 backtoback pegin_restart_committee0 pegin_restart_operator pegin_restart_verifier
+CASES_ALL=(pegin_happy pegout_happy challenge_take2 backtoback pegin_restart_committee0 pegin_restart_operator pegin_restart_challenger
            goat_timeout_at_kickoff subgraph_latency proof_builder_blackhole p2p_isolate_operator boot_with_goat_down)
 STOP_ON_FAIL=0; CASES=()
 for a in "$@"; do case $a in --list) printf '%s\n' "${CASES_ALL[@]}"; exit 0;; --stop-on-fail) STOP_ON_FAIL=1;; *) CASES+=("$a");; esac; done
@@ -31,7 +31,7 @@ case_challenge_take2() { local g; g=$(need_graph) || return 1; "$E/flows/challen
 case_backtoback() { "$E/flows/backtoback.sh"; }
 case_pegin_restart_committee0() { "$E/flows/pegin-restart.sh" committee_0; }
 case_pegin_restart_operator() { "$E/flows/pegin-restart.sh" operator_0; }
-case_pegin_restart_verifier() { RESTART_ON_ACTION=verifier_validate_graph "$E/flows/pegin-restart.sh" verifier_0; }
+case_pegin_restart_challenger() { RESTART_ON_ACTION=ingest_finalized "$E/flows/pegin-restart.sh" challenger_0; }
 case_goat_timeout_at_kickoff() { local g; g=$(need_graph) || return 1; "$E/scenarios/N2.sh" "$g"; }
 case_subgraph_latency() { "$E/scenarios/N9.sh"; }
 case_proof_builder_blackhole() { local g; g=$(need_graph) || return 1; "$E/scenarios/N10.sh" "$g"; }

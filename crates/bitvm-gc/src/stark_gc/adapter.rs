@@ -260,7 +260,7 @@ pub fn verify_object(reader: &mut (impl Read + Seek), object: Object) -> Result<
     Ok(())
 }
 
-/// The verifier owns only the agreed public data and a local circuit.
+/// The challenger owns only the agreed public data and a local circuit.
 pub struct Accepted<'a, R> {
     circuit: &'a Circuit,
     manifest: &'a Manifest,

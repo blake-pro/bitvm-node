@@ -823,7 +823,7 @@ pub(crate) async fn get_graph_btc_tx_process_data<'a>(
 /// # Query Parameters
 ///
 /// - `tx_name`: Name of the transaction to retrieve, using the `*.hex` names from `GraphBtcTxName`
-/// - `index`: Optional verifier index for `verifier-assert.hex` and `disprove.hex`
+/// - `index`: Optional reveal index for `assert-reveal.hex`
 ///
 /// # Returns
 ///
@@ -962,8 +962,7 @@ pub async fn get_graph_tx(
 /// Get all graph transactions
 ///
 /// Returns raw Bitcoin transaction data and progress information for all transactions
-/// in a BitVM graph. This includes all transaction types currently present in `BitvmGcGraph`,
-/// including verifier assert and disprove vectors.
+/// in a BitVM graph, including the assertion publication and any recorded disproof.
 ///
 /// # Path Parameters
 ///
