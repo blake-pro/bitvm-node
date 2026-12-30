@@ -5,7 +5,9 @@ use bitvm_lib::stark_gc::{
     Digest, Graph,
     adapter::{self, Circuit, Operator, verify_object},
     input_scheme::Layout,
+    publication::RevealCommitments,
     validity_proof::{Manifest, Object, sizes},
+    wots_translation::ChunkKey,
 };
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::{
@@ -252,16 +254,28 @@ impl GcArtifactStore {
         lock: [u8; 20],
         stacks: Option<&[Vec<Vec<u8>>]>,
     ) -> Result<Option<[u8; 16]>> {
+        self.with_accepted(g, circuit, m, agreed, lock, |accepted| match stacks {
+            Some(items) => accepted.evaluate(items),
+            None => Ok(None),
+        })
+    }
+
+    fn with_accepted<T: Send>(
+        &self,
+        g: &Graph,
+        circuit: &Circuit,
+        m: &Manifest,
+        agreed: Digest,
+        lock: [u8; 20],
+        run: impl FnOnce(adapter::Accepted<'_, File>) -> Result<T> + Send,
+    ) -> Result<T> {
         let network = crate::env::stark_network()?;
         m.check(Some(&network), g, circuit.layout())?;
         let _guard = self.reserve(g, 0, circuit.working_bytes())?;
         let files = self.open_manifest(m)?;
         self.pool.install(|| {
             let accepted = adapter::accept(Some(&network), g, circuit, m, agreed, lock, files)?;
-            match stacks {
-                Some(items) => accepted.evaluate(items),
-                None => Ok(None),
-            }
+            run(accepted)
         })
     }
 
@@ -274,8 +288,17 @@ impl GcArtifactStore {
             && !dir.join(OBJECTS[2]).try_exists()?)
     }
 
-    /// Validate retained `manifest.json` and `wots.bin` for a settled graph after cleanup.
-    pub fn verify_keys_only(&self, g: &Graph, circuit: &Circuit, m: &Manifest) -> Result<()> {
+    /// Reconstruct the public commitments even after GC table cleanup.
+    pub fn reveal_commitments(
+        &self,
+        g: &Graph,
+        circuit: &Circuit,
+        m: &Manifest,
+    ) -> Result<RevealCommitments> {
+        RevealCommitments::from_keys(m, &self.read_keys(g, circuit, m)?)
+    }
+
+    fn read_keys(&self, g: &Graph, circuit: &Circuit, m: &Manifest) -> Result<Vec<ChunkKey>> {
         let network = crate::env::stark_network()?;
         m.check(Some(&network), g, circuit.layout())?;
         ensure!(g.circuit() == circuit.id(), "GC agreement mismatch");
@@ -291,9 +314,7 @@ impl GcArtifactStore {
         for key in &mut keys {
             reader.read_exact(key.as_flattened_mut())?;
         }
-        bitvm_lib::stark_gc::wots_translation::check_key(&keys)
-            .map_err(|pair| anyhow::anyhow!("invalid WOTS ends {pair:?}"))?;
-        Ok(())
+        Ok(keys)
     }
 
     pub(crate) fn has_tables(&self, id: uuid::Uuid) -> Result<bool> {
@@ -384,7 +405,7 @@ fn distinct_source_dir(root: &Path, candidate: PathBuf) -> Option<PathBuf> {
     (!same).then_some(candidate)
 }
 
-/// All roles pin the circuit locally. Peers supply only a checked relative object namespace.
+/// Roles consuming GC artifacts pin the circuit locally.
 pub struct StarkRuntime {
     pub circuit: Circuit,
     pub store: GcArtifactStore,
@@ -457,22 +478,31 @@ impl StarkRuntime {
         self.store.receive(graph, self.circuit.layout(), manifest, files)
     }
 
-    pub fn check(&self, params: &bitvm_lib::types::BitvmGcGraphParameters) -> Result<()> {
+    fn verify_graph(
+        &self,
+        params: &bitvm_lib::types::BitvmGcGraphParameters,
+        stacks: Option<&[Vec<Vec<u8>>]>,
+    ) -> Result<Option<[u8; 16]>> {
         let graph = self.setup_graph(params)?;
         let m = &params.gc_manifest;
-        let run = || -> Result<()> {
-            self.maybe_receive(&graph, m)?;
-            self.store.verify(
-                &graph,
-                &self.circuit,
-                m,
-                m.commitment,
-                m.statement.reject_hash,
-                None,
-            )?;
-            Ok(())
-        };
-        run().map_err(map_artifact_rejection)
+        self.maybe_receive(&graph, m)?;
+        self.store.with_accepted(
+            &graph,
+            &self.circuit,
+            m,
+            m.commitment,
+            m.statement.reject_hash,
+            |accepted| {
+                ensure!(
+                    accepted.reveal_commitments()? == params.reveal_commitments,
+                    "Reveal commitments disagree with WOTS object"
+                );
+                match stacks {
+                    Some(items) => accepted.evaluate(items),
+                    None => Ok(None),
+                }
+            },
+        )
     }
 
     pub fn tables_reclaimed(
@@ -486,14 +516,41 @@ impl StarkRuntime {
     pub fn check_keys_only(&self, params: &bitvm_lib::types::BitvmGcGraphParameters) -> Result<()> {
         let graph = self.setup_graph(params)?;
         let m = &params.gc_manifest;
-        self.store.verify_keys_only(&graph, &self.circuit, m).map_err(map_artifact_rejection)
+        let expected = self
+            .store
+            .reveal_commitments(&graph, &self.circuit, m)
+            .map_err(map_artifact_rejection)?;
+        ensure!(
+            expected == params.reveal_commitments,
+            crate::error::SpecialError::InvalidGraph(
+                "Reveal commitments disagree with WOTS object".into()
+            )
+        );
+        Ok(())
+    }
+
+    pub async fn prepare_reveals(
+        &'static self,
+        mut graph: bitvm_lib::types::BitvmGcGraph,
+    ) -> Result<bitvm_lib::types::BitvmGcGraph> {
+        tokio::task::spawn_blocking(move || {
+            let setup = self.setup_graph(&graph.parameters)?;
+            let keys =
+                self.store.read_keys(&setup, &self.circuit, &graph.parameters.gc_manifest)?;
+            graph.publication.attach_reveal_keys(&setup, &keys)?;
+            Ok(graph)
+        })
+        .await?
     }
 
     pub async fn check_async(
         &'static self,
         params: bitvm_lib::types::BitvmGcGraphParameters,
     ) -> Result<()> {
-        tokio::task::spawn_blocking(move || self.check(&params)).await?
+        tokio::task::spawn_blocking(move || {
+            self.verify_graph(&params, None).map(|_| ()).map_err(map_artifact_rejection)
+        })
+        .await?
     }
 
     pub async fn check_keys_async(
@@ -505,20 +562,10 @@ impl StarkRuntime {
 
     pub async fn verify_async(
         &'static self,
-        manifest: Manifest,
-        stacks: Option<Vec<Vec<Vec<u8>>>>,
+        params: bitvm_lib::types::BitvmGcGraphParameters,
+        stacks: Vec<Vec<Vec<u8>>>,
     ) -> Result<Option<[u8; 16]>> {
-        tokio::task::spawn_blocking(move || {
-            self.store.verify(
-                &manifest.statement.graph,
-                &self.circuit,
-                &manifest,
-                manifest.commitment,
-                manifest.statement.reject_hash,
-                stacks.as_deref(),
-            )
-        })
-        .await?
+        tokio::task::spawn_blocking(move || self.verify_graph(&params, Some(&stacks))).await?
     }
 }
 
@@ -531,6 +578,11 @@ mod tests {
     };
     use std::io::Cursor;
     use uuid::Uuid;
+
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../crates/bitvm-gc/tests/fixtures/admission.rs"
+    ));
 
     fn limits() -> Limits {
         Limits {
@@ -730,23 +782,29 @@ mod tests {
             .sign_frozen(Some("regtest"), &m, &public, &assignment)
             .unwrap();
 
+        let mut params = admission_parameters(Network::Regtest);
+        params.graph_id = g.id();
+        params.operator_pubkey = g.operator();
+        params.gc_manifest = m.clone();
+        params.reveal_commitments = sender.reveal_commitments(&g, &circuit, &m).unwrap();
+
         let labels = ["first", "second"].map(|name| {
             let runtime = StarkRuntime {
                 circuit: Circuit::from_local_tape(&tape).unwrap(),
                 store: GcArtifactStore::new(dir.path().join(name), limits()).unwrap(),
                 source_dir: Some(sender.root.clone()),
             };
-            runtime.maybe_receive(&g, &m).unwrap();
+            let mut bad = params.clone();
+            bad.reveal_commitments.first[0][0][0] ^= 1;
+            assert!(
+                runtime
+                    .verify_graph(&bad, None)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Reveal commitments")
+            );
             runtime
-                .store
-                .verify(
-                    &g,
-                    &runtime.circuit,
-                    &m,
-                    m.commitment,
-                    m.statement.reject_hash,
-                    Some(&stacks),
-                )
+                .verify_graph(&params, Some(&stacks))
                 .unwrap()
                 .expect("invalid assertion must reveal a reject label")
         });
@@ -807,7 +865,7 @@ mod tests {
             .unwrap();
         assert!(!runtime.store.tables_reclaimed(&m).unwrap());
 
-        // After table reclamation, verify_keys_only validates retained manifest.json + wots.bin.
+        // After table reclamation, reveal_commitments validates retained manifest.json + wots.bin.
         let retention = Retention {
             terminal: Some((Settlement::Take1, 100)),
             tip: 120,
@@ -823,12 +881,12 @@ mod tests {
                 .verify(&g, &runtime.circuit, &m, m.commitment, m.statement.reject_hash, None)
                 .is_err()
         );
-        runtime.store.verify_keys_only(&g, &runtime.circuit, &m).unwrap();
+        runtime.store.reveal_commitments(&g, &runtime.circuit, &m).unwrap();
 
         // Corrupting retained wots.bin is rejected as Permanent InvalidGraph.
         fs::write(runtime.store.root.join(m.prefix()).join(OBJECTS[0]), b"corrupt").unwrap();
         let corrupt = map_artifact_rejection(
-            runtime.store.verify_keys_only(&g, &runtime.circuit, &m).unwrap_err(),
+            runtime.store.reveal_commitments(&g, &runtime.circuit, &m).unwrap_err(),
         );
         assert!(matches!(classify_failure(&corrupt), FailureClass::Permanent(_)));
         assert!(corrupt.downcast_ref::<SpecialError>().is_some());

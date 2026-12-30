@@ -269,7 +269,7 @@ pub struct Accepted<'a, R> {
     gates: BufReader<R>,
 }
 
-/// Bind setup to the locally expected graph, D commitment and manifest before presigning.
+/// Bind the artifacts to the locally expected graph, D commitment and manifest.
 pub fn accept<'a, R: Read + Seek>(
     configured: Option<&str>,
     graph: &Graph,
@@ -306,6 +306,13 @@ pub fn accept<'a, R: Read + Seek>(
 }
 
 impl<R: Read> Accepted<'_, R> {
+    pub fn reveal_commitments(&self) -> Result<super::publication::RevealCommitments> {
+        super::publication::RevealCommitments::from_checked_keys(
+            &self.manifest.statement.graph,
+            &self.keys,
+        )
+    }
+
     /// Build from the checked local circuit and manifest without serializing the WOTS object.
     pub fn publication(
         &self,

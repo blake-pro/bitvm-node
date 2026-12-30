@@ -919,7 +919,7 @@ async fn disprove(deps: &JobDeps, graph: &BitvmGcGraph, complete: Txid) -> Resul
         (None, Evidence::PublicMismatch { acks, guest, reveal_zero: &reveals[0] })
     } else {
         let rt = StarkRuntime::get()?;
-        match rt.verify_async(graph.parameters.gc_manifest.clone(), Some(stacks)).await {
+        match rt.verify_async(graph.parameters.clone(), stacks).await {
             Ok(Some(label)) => (Some(label), Evidence::Reject(label)),
             Ok(None) => {
                 return match public {
@@ -1216,13 +1216,14 @@ fn signing_context<'a>(deps: &'a JobDeps, graph: &'a BitvmGcGraph) -> Result<Sta
 /// Rebuild publication progress from active-chain transactions after every retry.
 async fn prover_assert(deps: &JobDeps, graph: BitvmGcGraph) -> Result<Step> {
     let btc = &deps.btc_client;
-    let p = &graph.publication;
     let id = graph.parameters.graph_id;
     let (operator, pk) = local_operator()?;
     anyhow::ensure!(
         graph.parameters.operator_pubkey == pk && graph.committee_pre_signed(),
         "unauthorized publication"
     );
+    let graph = StarkRuntime::get()?.prepare_reveals(graph).await?;
+    let p = &graph.publication;
     let key = operator.master_keypair();
     let funding = p.unsigned_funding().compute_txid();
     let complete = p.complete.unsigned().compute_txid();
@@ -1338,8 +1339,7 @@ async fn prover_assert(deps: &JobDeps, graph: BitvmGcGraph) -> Result<Step> {
         // Evaluate the candidate before it is frozen: once frozen, the one-time keys
         // are bound to these bytes and a rejected assignment could not be replaced.
         let stacks = signing.candidate(&freeze, &key.secret_key().secret_bytes())?;
-        let m = graph.parameters.gc_manifest.clone();
-        if StarkRuntime::get()?.verify_async(m, Some(stacks)).await?.is_some() {
+        if StarkRuntime::get()?.verify_async(graph.parameters.clone(), stacks).await?.is_some() {
             alert("operator_proof_rejected");
             error!(graph_id=%id, "operator proof is rejected by the garbled verifier; not frozen");
             return Step::ignore("operator proof rejected by local GC evaluation");

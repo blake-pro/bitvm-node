@@ -24,7 +24,6 @@ use goat::scripts::generate_opreturn_script;
 use goat::transactions::base::Input;
 use goat::transactions::pre_signed::PreSignedTransaction;
 use goat::transactions::prekickoff::PrekickoffTransaction;
-use store::localdb::LocalDB;
 
 use uuid::Uuid;
 
@@ -224,11 +223,11 @@ pub async fn build_prekickoff_params(
 }
 
 pub async fn build_graph_params(
-    _local_db: &LocalDB,
     goat_client: &GOATClient,
     instance_parameters: BitvmGcInstanceParameters,
     prekickoff_parameters: PrekickoffParameters,
     gc_manifest: bitvm_lib::stark_gc::validity_proof::Manifest,
+    reveal_commitments: bitvm_lib::stark_gc::publication::RevealCommitments,
     graph_nonce: u64,
     graph_id: Uuid,
 ) -> Result<BitvmGcGraphParameters> {
@@ -265,6 +264,7 @@ pub async fn build_graph_params(
         watchtower_pubkeys,
         watchtower_ack_hashlocks,
         gc_manifest,
+        reveal_commitments,
     })
 }
 

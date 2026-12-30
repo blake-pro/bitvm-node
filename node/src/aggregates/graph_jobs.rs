@@ -333,7 +333,7 @@ async fn build_graph(deps: &JobDeps, graph_id: Uuid, params: &[u8]) -> Result<St
             let prekickoff_params =
                 build_prekickoff_params(&deps.btc_client, graph_nonce, cur_prekickoff_txn).await?;
             let master = operator_master_key.master_keypair().secret_key().secret_bytes();
-            let manifest = tokio::task::spawn_blocking(move || -> Result<_> {
+            let (manifest, commitments) = tokio::task::spawn_blocking(move || -> Result<_> {
                 let rt = StarkRuntime::get()?;
                 let setup = bitvm_lib::stark_gc::Graph::new(
                     Some(&crate::env::stark_network()?),
@@ -342,15 +342,17 @@ async fn build_graph(deps: &JobDeps, graph_id: Uuid, params: &[u8]) -> Result<St
                     local_operator_pubkey,
                     rt.circuit.id(),
                 )?;
-                rt.store.generate(&setup, &rt.circuit, &master)
+                let manifest = rt.store.generate(&setup, &rt.circuit, &master)?;
+                let commitments = rt.store.reveal_commitments(&setup, &rt.circuit, &manifest)?;
+                Ok((manifest, commitments))
             })
             .await??;
             let graph_params = build_graph_params(
-                &deps.local_db,
                 &deps.goat_client,
                 instance_params,
                 prekickoff_params,
                 manifest,
+                commitments,
                 graph_nonce,
                 graph_id,
             )
@@ -1256,6 +1258,7 @@ async fn ingest_finalized(deps: &JobDeps, graph_id: Uuid, params: &[u8]) -> Resu
         return invalid("GraphFinalize envelope and graph parameters name different graphs");
     }
     let validation = validate_finalized_graph(
+        &deps.actor,
         &deps.btc_client,
         &deps.goat_client,
         &graph,

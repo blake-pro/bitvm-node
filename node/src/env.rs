@@ -980,10 +980,11 @@ pub(crate) fn rerun_on_regtest() -> bool {
     }
     let thread = std::thread::current();
     let test = thread.name().expect("named Rust test");
-    let tmp = tempfile::tempdir().unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .env("STARK_FIXTURE", "1")
-        .env("STARK_GC_DIR", tmp.path())
+        .env_remove("STARK_GC_DIR")
+        .env_remove("STARK_GC_SOURCE_DIR")
+        .env_remove("STARK_CIRCUIT_TAPE")
         .env(ENV_GENESIS_SEQUENCER_COMMIT_TXID, "00".repeat(32))
         .env(ENV_GOAT_GATEWAY_CONTRACT_ADDRESS, format!("0x{}", "01".repeat(20)))
         .env(ENV_BITCOIN_NETWORK, "regtest")

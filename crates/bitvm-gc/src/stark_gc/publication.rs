@@ -12,7 +12,7 @@ use bitcoin::{
     hashes::{Hash, hash160},
     secp256k1::{Keypair, Message, SECP256K1},
     sighash::{Prevouts, SighashCache},
-    taproot::{self, LeafVersion, TapLeafHash},
+    taproot::{self, LeafVersion, TapLeafHash, TapNodeHash},
     transaction::Version,
 };
 use goat::{
@@ -27,7 +27,7 @@ use goat::{
         stark::{DISPROVE_SEQUENCE, PUBLIC_MISMATCH, REJECT, StarkConnector},
         watchtower_connectors::{AckConnector, WatchtowerChallengeConnector},
     },
-    scripts::p2a_output,
+    scripts::{UNSPENDABLE_TAPROOT_PUBLIC_KEY, p2a_output},
     transactions::{
         base::*, kickoff::KickoffTransaction, pre_signed::PreSignedTransaction,
         watchtower_challenge::WatchtowerChallengeInitTransaction,
@@ -97,6 +97,7 @@ fn spend(connector: &impl TaprootConnector, leaf: u32, amount: Amount) -> Result
 pub struct Template {
     tx: Transaction,
     signer: XOnlyPublicKey,
+    input_amount: Amount,
     paths: Vec<Spend>,
     keys: Vec<Vec<ChunkKey>>,
 }
@@ -112,6 +113,7 @@ impl Template {
                 output: outputs,
             },
             signer,
+            input_amount: Amount::ZERO,
             paths: vec![],
             keys: vec![],
         }
@@ -119,6 +121,7 @@ impl Template {
 
     /// Fix a parent, leaf and sequence before computing any signature.
     fn add(&mut self, source: Input, path: &impl TaprootConnector, leaf: u32) -> Result<()> {
+        self.input_amount += source.amount;
         self.tx.input.push(path.generate_taproot_leaf_tx_in(leaf, &source));
         self.paths.push(spend(path, leaf, source.amount)?);
         Ok(())
@@ -135,7 +138,7 @@ impl Template {
 
     /// Total value of the outputs this template spends.
     pub fn input_amount(&self) -> Amount {
-        self.paths.iter().map(|path| path.prev.value).sum()
+        self.input_amount
     }
 
     /// Return the ALL signing message shared by every participant for this input.
@@ -154,7 +157,7 @@ impl Template {
     /// Sign every input with the template's own key, as the Operator does for Funding and Reveal.
     pub fn sign(&self, key: &Keypair) -> Result<Vec<taproot::Signature>> {
         ensure!(key.x_only_public_key().0 == self.signer, "wrong template signer");
-        (0..self.paths.len())
+        (0..self.tx.input.len())
             .map(|index| {
                 Ok(taproot::Signature {
                     signature: SECP256K1.sign_schnorr(&self.message(index)?, key),
@@ -171,7 +174,9 @@ impl Template {
         stacks: &[Vec<Vec<u8>>],
     ) -> Result<Transaction> {
         ensure!(
-            sigs.len() == self.paths.len() && stacks.len() == self.keys.len(),
+            sigs.len() == self.tx.input.len()
+                && sigs.len() == self.paths.len()
+                && stacks.len() == self.keys.len(),
             "incomplete signatures or shards"
         );
         let mut tx = self.tx.clone();
@@ -196,7 +201,7 @@ impl Template {
             wit.push(path.script.as_bytes());
             wit.push(&path.control);
         }
-        let total = self.paths.iter().map(|p| p.prev.value).sum::<Amount>();
+        let total = self.input_amount();
         let paid = tx.output.iter().map(|o| o.value).sum::<Amount>();
         ensure!(
             tx.base_size() >= 65
@@ -239,8 +244,57 @@ pub struct Publication {
     towers: usize,
 }
 
+/// The first shard binds the public WOTS keys in D to Reveal 0. Later shards
+/// only need their Taproot roots to fix Funding and every descendant txid.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RevealCommitments {
+    pub first: Vec<ChunkKey>,
+    pub remaining: Vec<TapNodeHash>,
+}
+
+impl RevealCommitments {
+    pub fn validate(&self, layout: Layout) -> Result<()> {
+        layout.validate()?;
+        ensure!(
+            self.first.len() == layout.chunks().min(MAX_CHUNKS_PER_INPUT)
+                && self.remaining.len() + 1 == layout.chunks().div_ceil(MAX_CHUNKS_PER_INPUT),
+            "invalid Reveal commitment count"
+        );
+        Ok(())
+    }
+
+    pub fn from_keys(manifest: &Manifest, keys: &[ChunkKey]) -> Result<Self> {
+        let layout = manifest.statement.layout;
+        layout.validate()?;
+        ensure!(
+            keys.len() == layout.chunks()
+                && blake3::hash(keys.as_flattened().as_flattened()).as_bytes()
+                    == &manifest.statement.objects[0].hash,
+            "wrong WOTS object"
+        );
+        w::check_key(keys).map_err(|pair| anyhow::anyhow!("overlapping WOTS ends {pair:?}"))?;
+        Self::from_checked_keys(&manifest.statement.graph, keys)
+    }
+
+    pub(super) fn from_checked_keys(graph: &Graph, keys: &[ChunkKey]) -> Result<Self> {
+        let op = graph.operator().inner.x_only_public_key().0;
+        let mut shards = keys.chunks(MAX_CHUNKS_PER_INPUT);
+        let first = shards.next().context("missing first shard")?.to_vec();
+        let remaining = shards
+            .map(|shard| {
+                StarkConnector::reveal(graph.network(), &op, shard, false)
+                    .generate_taproot_spend_info()
+                    .merkle_root()
+                    .context("missing Reveal root")
+            })
+            .collect::<Result<_>>()?;
+        Ok(Self { first, remaining })
+    }
+}
+
 impl Publication {
-    /// Rebuild the fixed graph from the local layout and the agreed manifest's WOTS object.
+    /// Build signing templates from the full WOTS object.
     pub fn build(
         configured: Option<&str>,
         graph: &Graph,
@@ -250,17 +304,58 @@ impl Publication {
         kickoff_input: Input,
         terms: &Terms<'_>,
     ) -> Result<Self> {
+        let commitments = RevealCommitments::from_keys(manifest, keys)?;
+        let mut publication = Self::from_commitments(
+            configured,
+            graph,
+            layout,
+            manifest,
+            &commitments,
+            kickoff_input,
+            terms,
+        )?;
+        publication.attach_reveal_keys(graph, keys)?;
+        Ok(publication)
+    }
+
+    /// Only the Operator needs the full scripts to sign Reveal inputs.
+    pub fn attach_reveal_keys(&mut self, graph: &Graph, keys: &[ChunkKey]) -> Result<()> {
+        let op = graph.operator().inner.x_only_public_key().0;
+        let mut shards = keys.chunks(MAX_CHUNKS_PER_INPUT);
+        let mut reveals = self.reveals.clone();
+        for reveal in &mut reveals {
+            ensure!(reveal.paths.is_empty(), "Reveal keys already attached");
+            for input in &reveal.tx.input {
+                let i = input.previous_output.vout as usize;
+                let prev = &self.funding.tx.output[i];
+                let shard = shards.next().context("missing Reveal keys")?;
+                let connector = StarkConnector::reveal(graph.network(), &op, shard, i == 0);
+                let path = spend(&connector, 0, prev.value)?;
+                ensure!(path.prev == *prev, "Reveal keys disagree with Funding");
+                reveal.paths.push(path);
+                reveal.keys.push(shard.to_vec());
+            }
+        }
+        ensure!(shards.next().is_none(), "extra Reveal keys");
+        self.reveals = reveals;
+        Ok(())
+    }
+
+    /// Reconstruct the transactions and all committee signing paths without GC files.
+    pub fn from_commitments(
+        configured: Option<&str>,
+        graph: &Graph,
+        layout: Layout,
+        manifest: &Manifest,
+        commitments: &RevealCommitments,
+        kickoff_input: Input,
+        terms: &Terms<'_>,
+    ) -> Result<Self> {
         manifest.check(configured, graph, layout)?;
+        commitments.validate(layout)?;
         let towers = terms.towers.len();
         let budget = kickoff_budget(layout, towers)?;
         ensure!(kickoff_input.amount.to_sat() == budget, "wrong Prekickoff.1 amount");
-        ensure!(
-            keys.len() == layout.chunks()
-                && blake3::hash(keys.as_flattened().as_flattened()).as_bytes()
-                    == &manifest.statement.objects[0].hash,
-            "wrong WOTS object"
-        );
-        w::check_key(keys).map_err(|pair| anyhow::anyhow!("overlapping WOTS ends {pair:?}"))?;
         let op = graph.operator().inner.x_only_public_key().0;
         let n = terms.committee;
         ensure!(n != op, "operator must not control committee paths");
@@ -319,7 +414,7 @@ impl Publication {
             NonZeroU16::new(locks.connector_d.try_into()?).context("zero Take2 lock")?,
             reject,
             terms.guest,
-            keys[..PUBLIC_CHUNKS].try_into()?,
+            commitments.first[..PUBLIC_CHUNKS].try_into()?,
             &constant,
             &terms.towers.iter().map(|(_, h)| *h).collect::<Vec<_>>(),
         );
@@ -330,37 +425,43 @@ impl Publication {
         let gate = StarkConnector::gate(net, &n, timeout);
         let mut funding = Template::new(op, vec![]);
         funding.add(kickoff.connector_c_input().map_err(err)?, &c, 1)?;
-        let mut paths = Vec::new();
-        for (i, range) in ranges.iter().enumerate() {
-            let path = StarkConnector::reveal(net, &op, &keys[range.clone()], i == 0);
-            let sats = if i.is_multiple_of(GROUP) { SHARD } else { SHARD_FEE };
-            funding.tx.output.push(output(&path, sats));
-            paths.push(path);
+        let first = StarkConnector::reveal(net, &op, &commitments.first, true);
+        funding.tx.output.push(output(&first, SHARD));
+        for (i, root) in commitments.remaining.iter().enumerate() {
+            let sats = if (i + 1).is_multiple_of(GROUP) { SHARD } else { SHARD_FEE };
+            funding.tx.output.push(TxOut {
+                value: Amount::from_sat(sats),
+                script_pubkey: ScriptBuf::new_p2tr(
+                    SECP256K1,
+                    *UNSPENDABLE_TAPROOT_PUBLIC_KEY,
+                    Some(*root),
+                ),
+            });
         }
         funding.tx.output.extend([output(&gate, GATE), p2a_output()]);
         let mut reveals = vec![];
-        let k = paths.len().div_ceil(GROUP);
+        let k = ranges.len().div_ceil(GROUP);
         let complete_fee = 100 + 80 * (k as u64 + 2);
         let balance = GATE + JOIN + k as u64 * DONE;
         ensure!(balance >= complete_fee + P2A_AMOUNT + DUST_AMOUNT, "insufficient Done balance");
         let mut complete =
             Template::new(n, vec![output(&d, balance - complete_fee - P2A_AMOUNT), p2a_output()]);
-        for (group, parts) in paths.chunks(GROUP).enumerate() {
+        for (group, parts) in ranges.chunks(GROUP).enumerate() {
             let mut reveal = Template::new(op, vec![output(&done, DONE), p2a_output()]);
-            for (j, path) in parts.iter().enumerate() {
-                let index = group * GROUP + j;
-                reveal.add(tx_output_input(&funding.tx, index).map_err(err)?, path, 0)?;
-                reveal.keys.push(keys[ranges[index].clone()].to_vec());
+            for j in 0..parts.len() {
+                let source = tx_output_input(&funding.tx, group * GROUP + j).map_err(err)?;
+                reveal.input_amount += source.amount;
+                reveal.tx.input.push(goat::connectors::base::generate_default_tx_in(&source));
             }
             complete.add(tx_output_input(&reveal.tx, 0).map_err(err)?, &done, 0)?;
             reveals.push(reveal);
         }
-        complete.add(tx_output_input(&funding.tx, paths.len()).map_err(err)?, &gate, 0)?;
+        complete.add(tx_output_input(&funding.tx, ranges.len()).map_err(err)?, &gate, 0)?;
         complete.add(wci.completion_input().map_err(err)?, &done, 0)?;
         // A single P2A would leave only 64 non-witness bytes, below relay policy.
         let marker = TxOut { value: Amount::ZERO, script_pubkey: ScriptBuf::new_op_return([]) };
         let mut timeout = Template::new(n, vec![marker, p2a_output()]);
-        timeout.add(tx_output_input(&funding.tx, paths.len()).map_err(err)?, &gate, 1)?;
+        timeout.add(tx_output_input(&funding.tx, ranges.len()).map_err(err)?, &gate, 1)?;
         Ok(Self {
             kickoff,
             wci,
@@ -489,11 +590,21 @@ impl Publication {
         let mut stacks = vec![];
         for (tx, expected) in txs.iter().zip(&self.reveals) {
             ensure!(tx.compute_txid() == expected.tx.compute_txid(), "wrong Reveal template");
-            for (input, path) in tx.input.iter().zip(&expected.paths) {
+            for input in &tx.input {
                 let mut stack = input.witness.to_vec();
+                let control = stack.pop().context("missing Reveal control block")?;
+                let script = ScriptBuf::from_bytes(stack.pop().context("missing Reveal script")?);
+                // Each Reveal spends a single-leaf tree with the fixed internal key.
+                let info = taproot::TaprootBuilder::new()
+                    .add_leaf(0, script.clone())?
+                    .finalize(SECP256K1, *UNSPENDABLE_TAPROOT_PUBLIC_KEY)
+                    .map_err(|_| anyhow::anyhow!("invalid Reveal tree"))?;
+                let prev = &self.funding.tx.output[input.previous_output.vout as usize];
                 ensure!(
-                    stack.pop().as_deref() == Some(path.control.as_slice())
-                        && stack.pop().as_deref() == Some(path.script.as_bytes())
+                    prev.script_pubkey == ScriptBuf::new_p2tr_tweaked(info.output_key())
+                        && info
+                            .control_block(&(script, LeafVersion::TapScript))
+                            .is_some_and(|block| block.serialize() == control)
                         && stack.pop().is_some(),
                     "wrong Reveal witness"
                 );

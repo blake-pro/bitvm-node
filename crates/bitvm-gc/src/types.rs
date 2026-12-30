@@ -100,6 +100,7 @@ pub struct BitvmGcGraphParameters {
     pub watchtower_pubkeys: Vec<XOnlyPublicKey>,
     pub watchtower_ack_hashlocks: Vec<LabelHash>,
     pub gc_manifest: crate::stark_gc::validity_proof::Manifest,
+    pub reveal_commitments: crate::stark_gc::publication::RevealCommitments,
 }
 
 /// Fallible aggregation for untrusted committee lists. musig2 panics on an empty list.
@@ -327,6 +328,7 @@ impl BitvmGcGraphParameters {
             m.statement.graph.circuit(),
         )?;
         m.check(Some(&net), &g, m.statement.layout)?;
+        self.reveal_commitments.validate(m.statement.layout)?;
         crate::stark_gc::publication::kickoff_budget(
             m.statement.layout,
             self.watchtower_pubkeys.len(),
@@ -717,7 +719,7 @@ impl BitvmGcGraphParameters {
     pub fn canonical_graph_params_hash(&self) -> Result<[u8; 32]> {
         let encoded = serde_json::to_vec(self)?;
         let mut hasher = Sha256::new();
-        hasher.update(b"GOAT_BITVM_GC_GRAPH_PARAMS_V1");
+        hasher.update(b"GOAT_BITVM_GC_GRAPH_PARAMS_V2");
         hasher.update((encoded.len() as u64).to_be_bytes());
         hasher.update(encoded);
         Ok(hasher.finalize().into())

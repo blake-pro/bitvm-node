@@ -37,11 +37,20 @@ Setup requires no online Verifier. Any Verifier can receive `GraphFinalize`
 or fetch the finalized graph later, validate it, and challenge an eligible
 kickoff or disprove an invalid assertion.
 
+The Committee (including the Relayer) rebuilds transactions from the signed
+graph parameters, including the first Reveal shard's public keys and the
+remaining Taproot roots. It checks chain bindings, transaction policy and
+signatures without a circuit tape, GC directory or artifact source.
+Endorsements do not guarantee that artifacts are available or that the
+circuit was garbled correctly. Both checks are deferred to phase two.
+Missing or invalid artifacts can prevent a Verifier from evaluating a dispute.
+
 Each graph commits to one public STARK GC manifest. Verifiers need the matching
 circuit tape and public artifacts. Set `STARK_GC_SOURCE_DIR` to the public
 artifact directory to import them into a separate local `STARK_GC_DIR`.
-Graphs created with a designated Verifier use an incompatible format. Upgrade
-all participants together and run setup again for new graphs.
+The new graph parameters and V2 endorsement digest are incompatible with
+earlier graphs. Upgrade participants together and run setup for new graphs.
+Keep the previous software available for any outstanding old graphs.
 
 ## Execution
 

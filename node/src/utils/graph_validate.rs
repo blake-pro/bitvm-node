@@ -6,6 +6,7 @@ use alloy::primitives::{Address as EvmAddress, U256};
 use anyhow::{Context, Result, anyhow, bail};
 use bitcoin::hashes::Hash;
 use bitcoin::{Amount, Network, PublicKey, XOnlyPublicKey};
+use bitvm_lib::actors::Actor;
 use bitvm_lib::committee::*;
 use bitvm_lib::operator::*;
 use bitvm_lib::timelocks::estimated_block_interval_secs;
@@ -251,7 +252,7 @@ pub fn validate_graph_preflight(parameters: &BitvmGcGraphParameters) -> Result<(
     validate_graph_policy(parameters)
 }
 
-/// Check the operator proposal against both chains and local artifacts before committee signing.
+/// Check the operator proposal against both chains before committee signing.
 pub async fn validate_init_graph(
     local_db: &LocalDB,
     btc_client: &BTCClient,
@@ -272,7 +273,6 @@ pub async fn validate_init_graph(
     .await?;
 
     // Rebuild only after basic checks and chain binding have passed.
-    crate::gc_artifact_store::StarkRuntime::get()?.check_async(graph.parameters.clone()).await?;
     let full_graph = BitvmGcGraph::from_simplified(graph)
         .map_err(|e| SpecialError::InvalidGraph(format!("invalid graph structure: {e}")))?;
     validate_prekickoff_continuity(local_db, &full_graph).await?;
@@ -355,7 +355,35 @@ pub async fn operator_stake_status(
     Ok(OperatorStakeStatus::Staked)
 }
 
+async fn validate_finalized_artifacts(
+    actor: &Actor,
+    goat_client: &GOATClient,
+    params: &BitvmGcGraphParameters,
+) -> Result<()> {
+    // Committee endorsements cover the transaction graph, not GC availability or correctness.
+    if *actor == Actor::Committee {
+        return Ok(());
+    }
+    let rt = crate::gc_artifact_store::StarkRuntime::get()?;
+    if rt.tables_reclaimed(params)? {
+        let withdraw_status = goat_client
+            .gateway_get_withdraw_data(&params.graph_id)
+            .await
+            .context("query withdraw status for finalized graph with reclaimed STARK tables")?
+            .status;
+        if matches!(
+            withdraw_status,
+            client::goat_chain::WithdrawStatus::Complete
+                | client::goat_chain::WithdrawStatus::Disproved
+        ) {
+            return rt.check_keys_async(params.clone()).await;
+        }
+    }
+    rt.check_async(params.clone()).await
+}
+
 pub async fn validate_finalized_graph(
+    actor: &Actor,
     btc_client: &BTCClient,
     goat_client: &GOATClient,
     graph: &SimplifiedBitvmGcGraph,
@@ -375,26 +403,7 @@ pub async fn validate_finalized_graph(
     )
     .await?;
 
-    // Rebuild and verify signatures only after binding to both chains.
-    let rt = crate::gc_artifact_store::StarkRuntime::get()?;
-    if rt.tables_reclaimed(&graph.parameters)? {
-        let withdraw_status = goat_client
-            .gateway_get_withdraw_data(&graph.parameters.graph_id)
-            .await
-            .context("query withdraw status for finalized graph with reclaimed STARK tables")?
-            .status;
-        if matches!(
-            withdraw_status,
-            client::goat_chain::WithdrawStatus::Complete
-                | client::goat_chain::WithdrawStatus::Disproved
-        ) {
-            rt.check_keys_async(graph.parameters.clone()).await?;
-        } else {
-            rt.check_async(graph.parameters.clone()).await?;
-        }
-    } else {
-        rt.check_async(graph.parameters.clone()).await?;
-    }
+    validate_finalized_artifacts(actor, goat_client, &graph.parameters).await?;
     let full_graph = BitvmGcGraph::from_simplified(graph)
         .map_err(|e| SpecialError::InvalidGraph(format!("invalid graph structure: {e}")))?;
     verify_graph_operator_pre_signatures(&full_graph)
@@ -565,6 +574,17 @@ mod admission_tests {
     }
 
     #[tokio::test]
+    async fn committee_sync_needs_no_gc_runtime() {
+        if crate::env::rerun_on_regtest() {
+            return;
+        }
+        let (goat, _) = GOATClient::new_mock_client();
+        let params = admission_parameters(get_network());
+        validate_finalized_artifacts(&Actor::Committee, &goat, &params).await.unwrap();
+        assert!(validate_finalized_artifacts(&Actor::Verifier, &goat, &params).await.is_err());
+    }
+
+    #[tokio::test]
     async fn malformed_proposals_are_permanent_rejections_and_next_candidate_reaches_chain_binding()
     {
         if crate::env::rerun_on_regtest() {
@@ -592,7 +612,10 @@ mod admission_tests {
             let bad = definition(bad);
             for error in [
                 validate_init_graph(&db, &btc, &goat, &bad).await.err().unwrap(),
-                validate_finalized_graph(&btc, &goat, &bad, &[], &[]).await.err().unwrap(),
+                validate_finalized_graph(&Actor::Committee, &btc, &goat, &bad, &[], &[])
+                    .await
+                    .err()
+                    .unwrap(),
             ] {
                 assert!(
                     matches!(classify_failure(&error), FailureClass::Permanent(_)),
@@ -606,7 +629,10 @@ mod admission_tests {
         let next = definition(parameters);
         for error in [
             validate_init_graph(&db, &btc, &goat, &next).await.err().unwrap(),
-            validate_finalized_graph(&btc, &goat, &next, &[], &[]).await.err().unwrap(),
+            validate_finalized_graph(&Actor::Committee, &btc, &goat, &next, &[], &[])
+                .await
+                .err()
+                .unwrap(),
         ] {
             assert!(
                 format!("{error:#}").contains("failed to load instance parameters from GoatChain"),

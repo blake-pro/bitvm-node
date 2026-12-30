@@ -30,21 +30,15 @@ fn admission_parameters(network: bitcoin::Network) -> bitvm_lib::types::BitvmGcG
     let id = uuid::Uuid::from_u128(2);
     let setup =
         Setup::new(Some("regtest"), bitcoin::Network::Regtest, id, pubkey, [5; 32]).unwrap();
-    let mut keys = vec![0u8; layout.chunks() * 200];
-    for (i, end) in keys.chunks_mut(20).enumerate() {
+    let mut keys = vec![[[0u8; 20]; 10]; layout.chunks()];
+    for (i, end) in keys.iter_mut().flatten().enumerate() {
         end[..8].copy_from_slice(&(i as u64).to_le_bytes());
     }
     let mut objects = sizes(layout).map(|bytes| Object { bytes, hash: [7; 32] });
-    objects[0].hash = *blake3::hash(&keys).as_bytes();
+    objects[0].hash = *blake3::hash(keys.as_flattened().as_flattened()).as_bytes();
     let statement =
         Statement { graph: setup, layout, objects, constants: [[1; 16]; 2], reject_hash: [3; 20] };
     let manifest = Manifest { commitment: M1.commit(&statement).unwrap(), statement };
-    if std::env::var_os("STARK_FIXTURE").is_some() {
-        let dir = std::path::PathBuf::from(std::env::var("STARK_GC_DIR").unwrap())
-            .join(manifest.prefix());
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("wots.bin"), keys).unwrap();
-    }
     let current = PrekickoffTransaction::with_pegout_budget(
         &pre,
         &ForceSkipConnector::new(network, &xonly),
@@ -96,6 +90,10 @@ fn admission_parameters(network: bitcoin::Network) -> bitvm_lib::types::BitvmGcG
         operator_receive_address: address,
         watchtower_pubkeys: vec![xonly],
         watchtower_ack_hashlocks: vec![[1; 20]],
+        reveal_commitments: bitvm_lib::stark_gc::publication::RevealCommitments::from_keys(
+            &manifest, &keys,
+        )
+        .unwrap(),
         gc_manifest: manifest,
     }
 }

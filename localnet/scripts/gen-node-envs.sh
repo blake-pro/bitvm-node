@@ -31,8 +31,6 @@ common() {
 # change scripts/localnet.env or state/*.json and re-run the generator.
 # TEST-ONLY keys.
 RUST_LOG=$RUST_LOG
-STARK_GC_DIR=$STARK_GC_DIR
-STARK_CIRCUIT_TAPE=$STARK_CIRCUIT_TAPE
 
 # bitcoin (regtest) + goat (anvil)
 BITCOIN_NETWORK=$BITCOIN_NETWORK
@@ -55,6 +53,10 @@ P2P_LISTEN_IP=$P2P_LISTEN_IP
 # shared constants
 GENESIS_SEQUENCER_COMMIT_TXID=$GENESIS_SEQUENCER_COMMIT_TXID
 EOF
+  if [[ "$role" != committee_* ]]; then
+    echo "STARK_GC_DIR=$STARK_GC_DIR"
+    echo "STARK_CIRCUIT_TAPE=$STARK_CIRCUIT_TAPE"
+  fi
 }
 
 gen_committee() { # $1 role  $2 relayer(true/"")

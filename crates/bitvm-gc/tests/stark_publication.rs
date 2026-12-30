@@ -225,16 +225,36 @@ fn exercise(core: Option<&Core>) {
     .unwrap();
     let mut pre_tx = pre.tx().clone();
     sign(&mut pre_tx, pre.prev_outs(), 0, &pk, 0, &op, All);
-    let p = Publication::build(
-        Some("regtest"),
-        &graph,
-        layout,
-        &manifest,
-        &keys,
-        pre.kickoff_connector_input().unwrap(),
-        &terms,
-    )
-    .unwrap();
+    let commitments = RevealCommitments::from_keys(&manifest, &keys).unwrap();
+    assert!(serde_json::to_vec(&commitments).unwrap().len() < 80 * 1024);
+    let rebuild = |plan: &RevealCommitments| {
+        Publication::from_commitments(
+            Some("regtest"),
+            &graph,
+            layout,
+            &manifest,
+            plan,
+            pre.kickoff_connector_input().unwrap(),
+            &terms,
+        )
+    };
+    let mut bad = commitments.clone();
+    bad.remaining.swap(0, 1);
+    assert!(rebuild(&bad).unwrap().attach_reveal_keys(&graph, &keys).is_err());
+    bad.remaining.pop();
+    assert!(rebuild(&bad).is_err());
+    let mut bad = commitments.clone();
+    bad.first.clear();
+    assert!(rebuild(&bad).is_err());
+
+    let compact = rebuild(&commitments).unwrap();
+    assert!(compact.reveals[0].sign(&op).is_err());
+    assert!(compact.reveals[0].finalize(&[], &[]).is_err());
+    let mut p = compact.clone();
+    p.attach_reveal_keys(&graph, &keys).unwrap();
+    for ((tx, i), (signed, j)) in compact.committee_inputs().zip(p.committee_inputs()) {
+        assert_eq!(tx.message(i).unwrap(), signed.message(j).unwrap());
+    }
     let mut kick = p.kickoff.tx().clone();
     sign(&mut kick, p.kickoff.prev_outs(), 0, &kickoff, 0, &op, All);
     let mut wci = p.wci.tx().clone();
@@ -295,7 +315,12 @@ fn exercise(core: Option<&Core>) {
         .collect::<Vec<_>>();
     assert_eq!(offset, 443);
     assert!(p.reveal_stacks(&reveals[..40]).is_err());
-    assert_eq!(p.reveal_stacks(&reveals).unwrap(), stacks);
+    assert_eq!(compact.reveal_stacks(&reveals).unwrap(), stacks);
+    let mut wrong = reveals.clone();
+    let mut witness = wrong[0].input[0].witness.to_vec();
+    witness.last_mut().unwrap()[0] ^= 1;
+    wrong[0].input[0].witness = bitcoin::Witness::from_slice(&witness);
+    assert!(compact.reveal_stacks(&wrong).is_err());
     let d = tx_output_input(&complete, 0).unwrap();
     let dp = d.outpoint;
     // Either verifier can spend the same D output with the public evidence.

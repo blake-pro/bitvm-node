@@ -49,18 +49,9 @@ pub fn generate_bitvm_graph(params: BitvmGcGraphParameters) -> Result<BitvmGcGra
     let watchtower_num = params.watchtower_pubkeys.len();
     use crate::stark_gc::publication::{Publication, Terms, kickoff_budget};
     use bitcoin::hashes::Hash;
-    use std::io::Read;
     let manifest = &params.gc_manifest;
     let layout = manifest.statement.layout;
     let budget = kickoff_budget(layout, watchtower_num)?;
-    let root = std::path::PathBuf::from(std::env::var("STARK_GC_DIR")?);
-    let mut file = std::fs::File::open(root.join(manifest.prefix()).join("wots.bin"))?;
-    anyhow::ensure!(
-        file.metadata()?.len() == manifest.statement.objects[0].bytes,
-        "wrong WOTS file length"
-    );
-    let mut keys = vec![[[0u8; 20]; 10]; layout.chunks()];
-    file.read_exact(keys.as_flattened_mut().as_flattened_mut())?;
     if params.watchtower_ack_hashlocks.len() != watchtower_num {
         bail!(
             "watchtower ack hashlock count {} does not match watchtower count {watchtower_num}",
@@ -113,12 +104,12 @@ pub fn generate_bitvm_graph(params: BitvmGcGraphParameters) -> Result<BitvmGcGra
         .copied()
         .zip(params.watchtower_ack_hashlocks.iter().copied())
         .collect::<Vec<_>>();
-    let publication = Publication::build(
+    let publication = Publication::from_commitments(
         Some(&std::env::var("BITCOIN_NETWORK")?),
         &manifest.statement.graph,
         layout,
         manifest,
-        &keys,
+        &params.reveal_commitments,
         kickoff_connector_input.clone(),
         &Terms {
             committee: params.n_of_n_taproot_public_key(),

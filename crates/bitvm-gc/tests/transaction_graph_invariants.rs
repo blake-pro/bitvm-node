@@ -251,11 +251,23 @@ fn committee_signs_both_spends_of_the_force_skip_connector() {
 
     let wire = serde_json::to_vec(&graph.to_simplified().unwrap()).unwrap();
     assert!(wire.len() < 2 << 20);
-    assert!(!String::from_utf8(wire).unwrap().contains("wots.bin"));
+    assert!(!std::str::from_utf8(&wire).unwrap().contains("wots.bin"));
     let restored =
-        bitvm_lib::types::BitvmGcGraph::from_simplified(&graph.to_simplified().unwrap()).unwrap();
+        bitvm_lib::types::BitvmGcGraph::from_simplified(&serde_json::from_slice(&wire).unwrap())
+            .unwrap();
     verify_graph_operator_pre_signatures(&restored).unwrap();
     verify_graph_committee_pre_signatures(&restored).unwrap();
+    let mut changed = graph.to_simplified().unwrap();
+    changed.parameters.reveal_commitments.remaining[0] = bitcoin::taproot::TapNodeHash::from_script(
+        &ScriptBuf::new(),
+        bitcoin::taproot::LeafVersion::TapScript,
+    );
+    assert_ne!(
+        changed.canonical_graph_params_hash().unwrap(),
+        graph.parameters.canonical_graph_params_hash().unwrap()
+    );
+    let changed = BitvmGcGraph::from_simplified(&changed).unwrap();
+    assert!(verify_graph_committee_pre_signatures(&changed).is_err());
     assert_eq!(restored.quick_challenge.tx(), graph.quick_challenge.tx());
     assert_eq!(restored.force_skip_kickoff.tx(), graph.force_skip_kickoff.tx());
 }
