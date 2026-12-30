@@ -12,7 +12,10 @@ use anyhow::anyhow;
 use bitcoin::{OutPoint, Txid};
 use bitvm_lib::actors::Actor;
 use client::goat_chain::DisproveTxType;
-use engine::{ApplyContext, ApplyOutcome, EventSource, JobPool, JobSpec, NewEvent, WaitingFor};
+use engine::{
+    AggregateRef, ApplyContext, ApplyOutcome, EventSource, JobPool, JobSpec, NewEvent, WaitingFor,
+    stable_job_id,
+};
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 use store::InstanceBridgeInStatus;
@@ -456,6 +459,23 @@ fn kickoff_job(ctx: &ApplyContext<'_>, action: &str, tx_hash: &str) -> anyhow::R
     ))
 }
 
+/// Settlement job keyed by the persistent reorg epoch so ordinary rescans
+/// deduplicate while a chain rollback schedules fresh runs.
+pub(super) fn settlement_job(
+    aggregate: &AggregateRef,
+    epoch: u64,
+    action: &str,
+    params: Vec<u8>,
+) -> JobSpec {
+    let mut job =
+        JobSpec::new(aggregate, PHASE_SETTLEMENT, action, pegout_job_pool(action), params);
+    if epoch > 0 {
+        job.job_id =
+            stable_job_id(aggregate, &format!("{PHASE_SETTLEMENT}:{epoch}"), action, &job.params);
+    }
+    job
+}
+
 // ------------------------------------------------------------------- applies
 
 impl GraphAggregate {
@@ -558,6 +578,7 @@ impl GraphAggregate {
             return Ok(ApplyOutcome::Applied);
         }
         let failed = super::common::instance_failed(ctx, row.instance_id).await?;
+        let mut reorged = false;
         if let Some(target) = decide_status(&scan, failed) {
             let source = if GraphStatus::from_str(&row.status).is_ok_and(|current| {
                 target.allowed_transition_from(GraphStatusSource::BitcoinReorg).contains(&current)
@@ -580,6 +601,9 @@ impl GraphAggregate {
                 debug!(event = "graph_scan", graph_id = %graph_id, target = %target, current = %current, "stale chain stage ignored");
                 return Ok(ApplyOutcome::Applied);
             }
+            if source == GraphStatusSource::BitcoinReorg {
+                reorged = true;
+            }
         }
         let disprove = scan.signals.iter().find_map(|s| match s {
             PegoutSignal::DisproveSent {
@@ -593,14 +617,44 @@ impl GraphAggregate {
         if let Some(Unusable::PrekickoffInputSpent { outpoint, spent_by }) = &scan.unusable {
             report_dead(state, row, outpoint, spent_by);
         }
+        let has_assert_sent =
+            scan.signals.iter().any(|s| matches!(s, PegoutSignal::AssertSent { .. }));
+        let has_assert_ready = scan.signals.iter().any(|s| matches!(s, PegoutSignal::AssertReady));
+        // Detect sub-stage rollbacks that keep GraphStatus in Challenge:
+        // - Complete was confirmed and disappeared (AssertReady returned);
+        // - Complete:D spend was observed confirmed by `disprove` before status moved
+        //   to Disprove, and then rolled back so Challenge + AssertSent returned.
+        if scan.stage == GraphStatus::Challenge
+            && ((state.observed_assert_complete && has_assert_ready && !has_assert_sent)
+                || (state.observed_d_spent && has_assert_sent))
+        {
+            reorged = true;
+        }
+        if reorged {
+            state.settlement_epoch = state.settlement_epoch.saturating_add(1);
+            state.observed_assert_complete = false;
+            state.observed_d_spent = false;
+            info!(
+                event = "graph_reorg",
+                graph_id = %graph_id,
+                settlement_epoch = state.settlement_epoch,
+                stage = %scan.stage,
+                "confirmed chain state rolled back; advancing settlement job epoch"
+            );
+        }
+        if has_assert_sent {
+            state.observed_assert_complete = true;
+        }
+        if scan.stage == GraphStatus::Disprove {
+            state.observed_d_spent = true;
+        }
         let own = self.owns(row);
         for signal in &scan.signals {
             if let Some(action) = route_signal(signal, &self.actor(), self.relayer(), own) {
-                ctx.effects.enqueue_job(JobSpec::new(
+                ctx.effects.enqueue_job(settlement_job(
                     &ctx.aggregate,
-                    PHASE_SETTLEMENT,
+                    state.settlement_epoch,
                     action,
-                    pegout_job_pool(action),
                     signal.encode()?,
                 ));
             }
@@ -608,16 +662,18 @@ impl GraphAggregate {
             if self.actor() == Actor::Watchtower
                 && matches!(signal, PegoutSignal::AssertSent { .. })
             {
-                ctx.effects.cancel_job(
-                    JobSpec::new(
-                        &ctx.aggregate,
-                        PHASE_SETTLEMENT,
-                        JOB_WATCHTOWER_CHALLENGE,
-                        pegout_job_pool(JOB_WATCHTOWER_CHALLENGE),
-                        PegoutSignal::WatchtowerChallengeInitSent.encode()?,
-                    )
-                    .job_id,
-                );
+                let params = PegoutSignal::WatchtowerChallengeInitSent.encode()?;
+                for epoch in 0..=state.settlement_epoch {
+                    ctx.effects.cancel_job(
+                        settlement_job(
+                            &ctx.aggregate,
+                            epoch,
+                            JOB_WATCHTOWER_CHALLENGE,
+                            params.clone(),
+                        )
+                        .job_id,
+                    );
+                }
             }
         }
         Ok(ApplyOutcome::Applied)

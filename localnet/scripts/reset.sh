@@ -38,7 +38,7 @@ done
 for r in committee_0 committee_1 operator_0 challenger_0 watchtower_0; do
   mkdir -p "$NODES_DIR/$r"
   rm -f  "$NODES_DIR/$r/"bitvm-node.db* 2>/dev/null || true
-  rm -rf "$NODES_DIR/$r/cache" "$NODES_DIR/$r/.bitvm-babe-state" 2>/dev/null || true
+  rm -rf "$NODES_DIR/$r/cache" "$NODES_DIR/$r/.bitvm-babe-state" "$NODES_DIR/$r/stark-gc" 2>/dev/null || true
 done
 mkdir -p "$STARK_GC_DIR"
 rm -f "$RUN_DIR/nodes/"*.pid "$RUN_DIR/"*.pid "$RUN_DIR/tuning.env" 2>/dev/null || true

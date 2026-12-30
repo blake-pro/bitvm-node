@@ -22,7 +22,7 @@ mod evmchain;
 mod goat_adaptor;
 mod mock_goat_adaptor;
 use crate::goat_chain::evmchain::EvmChain;
-use crate::goat_chain::mock_goat_adaptor::MockAdaptor;
+pub use crate::goat_chain::mock_goat_adaptor::MockAdaptor;
 pub use chain_adaptor::{DisproveTxType, Utxo};
 
 pub struct GOATClient {

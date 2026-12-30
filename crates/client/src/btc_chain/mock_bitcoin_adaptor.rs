@@ -17,6 +17,8 @@ pub struct MockBitcoinAdaptor {
     address_utxos: Arc<Mutex<HashMap<BtcAddress, Vec<Utxo>>>>,
     output_statuses: Arc<Mutex<HashMap<(Txid, u64), OutputStatus>>>,
     merkle_proofs: Arc<Mutex<HashMap<Txid, MerkleProof>>>,
+    broadcast_failures: Arc<Mutex<HashMap<Txid, String>>>,
+    broadcasted: Arc<Mutex<Vec<Transaction>>>,
 }
 impl MockBitcoinAdaptor {
     pub fn new(network: Network) -> Self {
@@ -30,6 +32,8 @@ impl MockBitcoinAdaptor {
             address_utxos: Arc::new(Mutex::new(HashMap::new())),
             output_statuses: Arc::new(Mutex::new(HashMap::new())),
             merkle_proofs: Arc::new(Mutex::new(HashMap::new())),
+            broadcast_failures: Arc::new(Mutex::new(HashMap::new())),
+            broadcasted: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -111,6 +115,40 @@ impl MockBitcoinAdaptor {
             proof_map.insert(txid, proof);
         }
     }
+
+    pub fn remove_tx(&self, txid: &Txid) {
+        if let Ok(mut tx_map) = self.tx_map.lock() {
+            tx_map.remove(txid);
+        }
+    }
+
+    pub fn clear_output_status(&self, txid: Txid, vout: u64) {
+        if let Ok(mut status_map) = self.output_statuses.lock() {
+            status_map.remove(&(txid, vout));
+        }
+    }
+
+    pub fn fail_broadcast(&self, txid: Txid, reason: impl Into<String>) {
+        if let Ok(mut failures) = self.broadcast_failures.lock() {
+            failures.insert(txid, reason.into());
+        }
+    }
+
+    pub fn clear_broadcast_failure(&self, txid: &Txid) {
+        if let Ok(mut failures) = self.broadcast_failures.lock() {
+            failures.remove(txid);
+        }
+    }
+
+    pub fn broadcasted_txs(&self) -> Vec<Transaction> {
+        self.broadcasted.lock().map(|txs| txs.clone()).unwrap_or_default()
+    }
+
+    pub fn clear_broadcasted_txs(&self) {
+        if let Ok(mut txs) = self.broadcasted.lock() {
+            txs.clear();
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -153,11 +191,30 @@ impl BitcoinAdaptor for MockBitcoinAdaptor {
         Ok(if let Ok(fees) = self.fee_estimates.lock() { fees.clone() } else { HashMap::new() })
     }
 
-    async fn broadcast(&self, _tx: &Transaction) -> anyhow::Result<()> {
+    async fn broadcast(&self, tx: &Transaction) -> anyhow::Result<()> {
+        let txid = tx.compute_txid();
+        if let Ok(failures) = self.broadcast_failures.lock()
+            && let Some(reason) = failures.get(&txid)
+        {
+            anyhow::bail!("{reason}");
+        }
+        if let Ok(mut broadcasted) = self.broadcasted.lock() {
+            broadcasted.push(tx.clone());
+        }
         Ok(())
     }
 
-    async fn broadcast_package(&self, _txns: &[Transaction]) -> anyhow::Result<()> {
+    async fn broadcast_package(&self, txns: &[Transaction]) -> anyhow::Result<()> {
+        if let Ok(failures) = self.broadcast_failures.lock() {
+            for tx in txns {
+                if let Some(reason) = failures.get(&tx.compute_txid()) {
+                    anyhow::bail!("{reason}");
+                }
+            }
+        }
+        if let Ok(mut broadcasted) = self.broadcasted.lock() {
+            broadcasted.extend(txns.iter().cloned());
+        }
         Ok(())
     }
 

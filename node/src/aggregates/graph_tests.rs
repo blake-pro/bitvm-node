@@ -9,6 +9,7 @@ use super::common::{
 use super::graph::*;
 use super::graph_fetch::GraphLookup;
 use super::graph_pegout::*;
+use super::jobs::Plan;
 use async_trait::async_trait;
 use bitvm_lib::actors::Actor;
 use engine::{
@@ -177,6 +178,21 @@ impl Harness {
 
     fn calls(&self) -> Vec<(String, Vec<u8>)> {
         self.jobs.calls.lock().unwrap().clone()
+    }
+
+    async fn wait_calls(&self, action: &str, expected: usize) {
+        tokio::time::timeout(WAIT, async {
+            while self.called(action).len() < expected {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "expected at least {expected} calls to {action}, got {}",
+                self.called(action).len()
+            )
+        });
     }
 
     /// The params the runner was handed for the first call of `action`.
@@ -1461,5 +1477,140 @@ async fn reorg_retracts_spends_on_a_challenger() {
         assert_eq!(row.disprove_txid.map(|tx| tx.0), d);
         assert_eq!(row.challenge_txid.map(|tx| tx.0), challenge);
     }
+    t.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reorg_reschedules_completed_disprove_while_deduplicating_normal_scans() {
+    use GraphStatus::*;
+    use client::goat_chain::DisproveTxType;
+
+    let t = start(Actor::Challenger, false).await;
+    let instance = t.insert_instance(InstanceBridgeInStatus::RelayerL2Minted).await;
+    let graph = t.insert_graph(instance, 1, Challenge).await;
+    let complete = txid(10);
+    let disprove_tx = txid(11);
+    let assert_signal = PegoutSignal::AssertSent { assert_txid: complete };
+
+    // 1. Complete confirmed: challenger runs disprove and exits Done on a confirmed D spend.
+    let mut settled_plan = GraphPlan::noted("Complete:D already spent");
+    settled_plan.state.observed_d_spent = Some(true);
+    t.script(JOB_DISPROVE, settled_plan);
+    let s1 = scan(100, Challenge, Challenge, vec![assert_signal.clone()], None);
+    let e1 = t.submit(s1.event(graph).unwrap()).await;
+    t.wait_inbox(&e1, EngineInboxState::Applied).await;
+    t.wait_job(graph, JOB_DISPROVE, EngineJobState::Done).await;
+    assert_eq!(t.called(JOB_DISPROVE).len(), 1);
+
+    // 2. Disprove confirmed on chain: status moves to Disprove.
+    let s2 = scan(
+        101,
+        Challenge,
+        Disprove,
+        vec![PegoutSignal::DisproveSent {
+            disprove_type: DisproveTxType::Disprove,
+            index: 0,
+            challenge_finish_txid: disprove_tx,
+        }],
+        None,
+    );
+    let e2 = t.submit(s2.event(graph).unwrap()).await;
+    t.wait_inbox(&e2, EngineInboxState::Applied).await;
+    t.wait_status(graph, Disprove).await;
+
+    // 3. Reorg removes Disprove while Gateway has not settled: status rolls back to Challenge
+    //    and emits the same AssertSent. Epoch advances so JOB_DISPROVE runs again.
+    let s3 = scan(102, Disprove, Challenge, vec![assert_signal.clone()], None);
+    let e3 = t.submit(s3.event(graph).unwrap()).await;
+    t.wait_inbox(&e3, EngineInboxState::Applied).await;
+    t.wait_status(graph, Challenge).await;
+    let state = t.graph_state(graph).await;
+    assert_eq!(state.settlement_epoch, 1);
+    t.wait_calls(JOB_DISPROVE, 2).await;
+
+    // 4. Ordinary repeated scan (disprove exited Done without observed_d_spent, e.g. valid proof)
+    //    must still deduplicate and not advance the epoch.
+    let s4 = scan(103, Challenge, Challenge, vec![assert_signal.clone()], None);
+    let e4 = t.submit(s4.event(graph).unwrap()).await;
+    t.wait_inbox(&e4, EngineInboxState::Applied).await;
+    assert_eq!(t.graph_state(graph).await.settlement_epoch, 1);
+    assert_eq!(t.called(JOB_DISPROVE).len(), 2);
+
+    // 5. Race case: disprove sees D spent and sets observed_d_spent while status stays Challenge,
+    //    then a reorg removes Disprove before any Disprove scan runs.
+    let mut race_plan = GraphPlan::noted("Complete:D already spent in race");
+    race_plan.state.observed_d_spent = Some(true);
+    t.script(JOB_DISPROVE, race_plan);
+    // First trigger a Disprove->Challenge transition so race_plan executes at epoch 2.
+    let s5a = scan(104, Challenge, Disprove, vec![], None);
+    let e5a = t.submit(s5a.event(graph).unwrap()).await;
+    t.wait_inbox(&e5a, EngineInboxState::Applied).await;
+    let s5b = scan(105, Disprove, Challenge, vec![assert_signal.clone()], None);
+    let e5b = t.submit(s5b.event(graph).unwrap()).await;
+    t.wait_inbox(&e5b, EngineInboxState::Applied).await;
+    t.wait_calls(JOB_DISPROVE, 3).await;
+    // Wait until race_plan's job result is applied and persisted into GraphState.
+    tokio::time::timeout(WAIT, async {
+        while !t.graph_state(graph).await.observed_d_spent {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // Next scan stays in Challenge with AssertSent (D unspent again): must reschedule.
+    let s6 = scan(106, Challenge, Challenge, vec![assert_signal], None);
+    let e6 = t.submit(s6.event(graph).unwrap()).await;
+    t.wait_inbox(&e6, EngineInboxState::Applied).await;
+    assert_eq!(t.graph_state(graph).await.settlement_epoch, 3);
+    t.wait_calls(JOB_DISPROVE, 4).await;
+    t.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reorg_reschedules_completed_prover_assert_when_complete_disconnects() {
+    use GraphStatus::*;
+
+    let t = start(Actor::Operator, false).await;
+    let instance = t.insert_instance(InstanceBridgeInStatus::RelayerL2Minted).await;
+    let graph = t.insert_graph(instance, 1, Challenge).await;
+    let complete = txid(20);
+
+    // 1. AssertReady runs prover_assert and completes when Complete confirms.
+    let mut confirmed_plan = GraphPlan::noted("Complete is confirmed");
+    confirmed_plan.state.observed_assert_complete = Some(true);
+    t.script(JOB_PROVER_ASSERT, confirmed_plan);
+    let s1 = scan(200, Challenge, Challenge, vec![PegoutSignal::AssertReady], None);
+    let e1 = t.submit(s1.event(graph).unwrap()).await;
+    t.wait_inbox(&e1, EngineInboxState::Applied).await;
+    t.wait_job(graph, JOB_PROVER_ASSERT, EngineJobState::Done).await;
+    assert_eq!(t.called(JOB_PROVER_ASSERT).len(), 1);
+
+    // 2. Scan observes Complete confirmed (AssertSent).
+    let s2 = scan(
+        201,
+        Challenge,
+        Challenge,
+        vec![PegoutSignal::AssertSent { assert_txid: complete }],
+        None,
+    );
+    let e2 = t.submit(s2.event(graph).unwrap()).await;
+    t.wait_inbox(&e2, EngineInboxState::Applied).await;
+    assert!(t.graph_state(graph).await.observed_assert_complete);
+
+    // 3. Reorg disconnects Complete (status stays Challenge, AssertReady returns):
+    //    epoch advances and JOB_PROVER_ASSERT is rescheduled.
+    let s3 = scan(202, Challenge, Challenge, vec![PegoutSignal::AssertReady], None);
+    let e3 = t.submit(s3.event(graph).unwrap()).await;
+    t.wait_inbox(&e3, EngineInboxState::Applied).await;
+    assert_eq!(t.graph_state(graph).await.settlement_epoch, 1);
+    t.wait_calls(JOB_PROVER_ASSERT, 2).await;
+
+    // 4. Subsequent ordinary scan with AssertReady (without Complete confirming again)
+    //    still deduplicates.
+    let s4 = scan(203, Challenge, Challenge, vec![PegoutSignal::AssertReady], None);
+    let e4 = t.submit(s4.event(graph).unwrap()).await;
+    t.wait_inbox(&e4, EngineInboxState::Applied).await;
+    assert_eq!(t.graph_state(graph).await.settlement_epoch, 1);
+    assert_eq!(t.called(JOB_PROVER_ASSERT).len(), 2);
     t.stop().await;
 }

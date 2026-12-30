@@ -395,6 +395,7 @@ async fn build_graph(deps: &JobDeps, graph_id: Uuid, params: &[u8]) -> Result<St
         operator_pubkey: Some(local_operator_pubkey.to_string()),
         graph_nonce: Some(graph_nonce),
         finalized: Some(already_finalized),
+        ..Default::default()
     };
     Step::done(plan)
 }
@@ -710,6 +711,7 @@ async fn finalize_graph(deps: &JobDeps, graph_id: Uuid, _params: &[u8]) -> Resul
         operator_pubkey: Some(operator_pubkey),
         graph_nonce: Some(graph_nonce),
         finalized: Some(true),
+        ..Default::default()
     };
     Step::done(plan)
 }
@@ -1289,6 +1291,7 @@ async fn ingest_finalized(deps: &JobDeps, graph_id: Uuid, params: &[u8]) -> Resu
             operator_pubkey: Some(operator_pubkey),
             graph_nonce: Some(graph_nonce),
             finalized: Some(true),
+            ..Default::default()
         },
         ..Default::default()
     };

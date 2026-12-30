@@ -161,6 +161,10 @@ pub struct GraphStateUpdate {
     pub operator_pubkey: Option<String>,
     pub graph_nonce: Option<u64>,
     pub finalized: Option<bool>,
+    /// Set when a job observed `Complete` (or its gate) confirmed on chain.
+    pub observed_assert_complete: Option<bool>,
+    /// Set when `disprove` observed `Complete:D` spent by a confirmed tx.
+    pub observed_d_spent: Option<bool>,
 }
 
 /// What a job decided; the apply commits it.
@@ -221,6 +225,16 @@ pub struct GraphState {
     /// The setup was given up at the abandon height.
     #[serde(default)]
     pub abandoned: bool,
+    /// Persistent reorg generation for settlement jobs; incremented when
+    /// confirmed chain state rolls back so previously Done jobs reschedule.
+    #[serde(default)]
+    pub settlement_epoch: u64,
+    /// Whether `Complete` (or its completion gate) was observed confirmed.
+    #[serde(default)]
+    pub observed_assert_complete: bool,
+    /// Whether `Complete:D` was observed spent by a confirmed tx (or `Disprove` stage).
+    #[serde(default)]
+    pub observed_d_spent: bool,
 }
 
 impl GraphState {
@@ -240,6 +254,12 @@ impl GraphState {
         }
         if let Some(finalized) = update.finalized {
             self.finalized = finalized;
+        }
+        if let Some(observed) = update.observed_assert_complete {
+            self.observed_assert_complete = observed;
+        }
+        if let Some(observed) = update.observed_d_spent {
+            self.observed_d_spent = observed;
         }
     }
 }

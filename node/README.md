@@ -52,8 +52,9 @@ circuit was garbled correctly. Both checks are deferred to phase two.
 Missing or invalid artifacts can prevent a Challenger from evaluating a dispute.
 
 Each graph commits to one public STARK GC manifest. Challengers need the matching
-circuit tape and public artifacts. Set `STARK_GC_SOURCE_DIR` to the public
-artifact directory to import them into a separate local `STARK_GC_DIR`.
+circuit tape and public artifacts. Set `STARK_GC_SOURCE_DIR` to a distinct public
+artifact directory to import them into a private local `STARK_GC_DIR` (setting both
+to the same directory or symlink is rejected at startup).
 The new graph parameters and V2 endorsement digest are incompatible with
 earlier graphs. Upgrade participants together and run setup for new graphs.
 Keep the previous software available for any outstanding old graphs.

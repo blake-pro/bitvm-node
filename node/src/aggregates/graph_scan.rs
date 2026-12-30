@@ -416,15 +416,18 @@ pub async fn gather_chain_scan(
     };
     // Never reopen an adjudicated withdrawal when its Bitcoin proof disconnects.
     let mut chain = chain;
-    if matches!(status, GraphStatus::Challenge | GraphStatus::Disprove)
-        && chain.status != status
-        && matches!(
-            goat_client.gateway_get_withdraw_data(&row.graph_id).await?.status,
-            client::goat_chain::WithdrawStatus::Disproved
-        )
-    {
-        chain.status = GraphStatus::Disprove;
-        chain.disprove = None;
+    if matches!(status, GraphStatus::Challenge | GraphStatus::Disprove) {
+        match goat_client.gateway_get_withdraw_data(&row.graph_id).await?.status {
+            client::goat_chain::WithdrawStatus::Disproved => {
+                chain.status = GraphStatus::Disprove;
+                chain.disprove = None;
+            }
+            client::goat_chain::WithdrawStatus::Complete => {
+                chain.status = GraphStatus::OperatorTake2;
+                chain.disprove = None;
+            }
+            _ => {}
+        }
     }
     let mut signals = stage_signals(&chain);
     match chain.status {

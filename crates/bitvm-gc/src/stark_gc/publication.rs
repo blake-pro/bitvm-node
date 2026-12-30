@@ -584,32 +584,45 @@ impl Publication {
         Ok(&self.funding)
     }
 
+    /// Recover the witness stacks of one Reveal transaction in shard order.
+    pub fn reveal_tx_stacks(&self, index: usize, tx: &Transaction) -> Result<Vec<Vec<Vec<u8>>>> {
+        let expected = self.reveals.get(index).context("Reveal index out of range")?;
+        ensure!(tx.compute_txid() == expected.tx.compute_txid(), "wrong Reveal template");
+        let mut stacks = Vec::with_capacity(tx.input.len());
+        for input in &tx.input {
+            let mut stack = input.witness.to_vec();
+            let control = stack.pop().context("missing Reveal control block")?;
+            let script = ScriptBuf::from_bytes(stack.pop().context("missing Reveal script")?);
+            // Each Reveal spends a single-leaf tree with the fixed internal key.
+            let info = taproot::TaprootBuilder::new()
+                .add_leaf(0, script.clone())?
+                .finalize(SECP256K1, *UNSPENDABLE_TAPROOT_PUBLIC_KEY)
+                .map_err(|_| anyhow::anyhow!("invalid Reveal tree"))?;
+            let prev = self
+                .funding
+                .tx
+                .output
+                .get(input.previous_output.vout as usize)
+                .context("Reveal input out of range")?;
+            ensure!(
+                prev.script_pubkey == ScriptBuf::new_p2tr_tweaked(info.output_key())
+                    && info
+                        .control_block(&(script, LeafVersion::TapScript))
+                        .is_some_and(|block| block.serialize() == control)
+                    && stack.pop().is_some(),
+                "wrong Reveal witness"
+            );
+            stacks.push(stack);
+        }
+        Ok(stacks)
+    }
+
     /// Recover the exact shard order for the accepted GC evaluator.
     pub fn reveal_stacks(&self, txs: &[Transaction]) -> Result<Vec<Vec<Vec<u8>>>> {
         ensure!(txs.len() == self.reveals.len(), "incomplete Reveal set");
         let mut stacks = vec![];
-        for (tx, expected) in txs.iter().zip(&self.reveals) {
-            ensure!(tx.compute_txid() == expected.tx.compute_txid(), "wrong Reveal template");
-            for input in &tx.input {
-                let mut stack = input.witness.to_vec();
-                let control = stack.pop().context("missing Reveal control block")?;
-                let script = ScriptBuf::from_bytes(stack.pop().context("missing Reveal script")?);
-                // Each Reveal spends a single-leaf tree with the fixed internal key.
-                let info = taproot::TaprootBuilder::new()
-                    .add_leaf(0, script.clone())?
-                    .finalize(SECP256K1, *UNSPENDABLE_TAPROOT_PUBLIC_KEY)
-                    .map_err(|_| anyhow::anyhow!("invalid Reveal tree"))?;
-                let prev = &self.funding.tx.output[input.previous_output.vout as usize];
-                ensure!(
-                    prev.script_pubkey == ScriptBuf::new_p2tr_tweaked(info.output_key())
-                        && info
-                            .control_block(&(script, LeafVersion::TapScript))
-                            .is_some_and(|block| block.serialize() == control)
-                        && stack.pop().is_some(),
-                    "wrong Reveal witness"
-                );
-                stacks.push(stack);
-            }
+        for (index, tx) in txs.iter().enumerate() {
+            stacks.extend(self.reveal_tx_stacks(index, tx)?);
         }
         Ok(stacks)
     }

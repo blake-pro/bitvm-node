@@ -1,6 +1,6 @@
 use crate::btc_chain::bitcoin_adaptor::get_btc_chain_adapter;
 use crate::btc_chain::bitcoin_chain::BitcoinChain;
-use crate::btc_chain::mock_bitcoin_adaptor::MockBitcoinAdaptor;
+pub use crate::btc_chain::mock_bitcoin_adaptor::MockBitcoinAdaptor;
 use bitcoin::{Address as BtcAddress, Block, BlockHash, Network, Transaction, Txid};
 use esplora_client::{MerkleProof, OutputStatus, Tx, TxStatus, Utxo};
 use std::collections::HashMap;

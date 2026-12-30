@@ -394,15 +394,22 @@ fn map_artifact_rejection(error: anyhow::Error) -> anyhow::Error {
     crate::error::SpecialError::InvalidGraph(format!("invalid STARK GC artifact: {error:#}")).into()
 }
 
-fn distinct_source_dir(root: &Path, candidate: PathBuf) -> Option<PathBuf> {
-    if candidate.as_os_str().is_empty() {
-        return None;
-    }
+fn resolve_source_dir(root: &Path, candidate: Option<&str>) -> Result<Option<PathBuf>> {
+    let Some(candidate) = candidate.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    let candidate = PathBuf::from(candidate);
     let same = match (fs::canonicalize(root), fs::canonicalize(&candidate)) {
         (Ok(a), Ok(b)) => a == b,
         _ => root == candidate,
     };
-    (!same).then_some(candidate)
+    ensure!(
+        !same,
+        "STARK_GC_SOURCE_DIR ({}) must differ from STARK_GC_DIR ({}) so local artifacts stay isolated",
+        candidate.display(),
+        root.display()
+    );
+    Ok(Some(candidate))
 }
 
 /// Roles consuming GC artifacts pin the circuit locally.
@@ -441,11 +448,8 @@ impl StarkRuntime {
                 safe_blocks: crate::env::get_btc_block_confirms(crate::env::get_network()).max(1),
             },
         )?;
-        let source_dir = std::env::var("STARK_GC_SOURCE_DIR")
-            .ok()
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-            .and_then(|v| distinct_source_dir(&root_path, PathBuf::from(v)));
+        let raw_source_dir = std::env::var("STARK_GC_SOURCE_DIR").ok();
+        let source_dir = resolve_source_dir(&root_path, raw_source_dir.as_deref())?;
         Ok(Self { circuit, store, source_dir })
     }
 
@@ -849,21 +853,59 @@ mod tests {
         let runtime = StarkRuntime {
             circuit,
             store: receiver,
-            source_dir: distinct_source_dir(
+            source_dir: resolve_source_dir(
                 &dir.path().join("receiver"),
-                dir.path().join("sender"),
-            ),
+                dir.path().join("sender").to_str(),
+            )
+            .unwrap(),
         };
         assert!(runtime.source_dir.is_some());
+        assert!(resolve_source_dir(&dir.path().join("sender"), None).unwrap().is_none());
         assert!(
-            distinct_source_dir(&dir.path().join("sender"), dir.path().join("sender")).is_none()
+            resolve_source_dir(&dir.path().join("sender"), dir.path().join("sender").to_str())
+                .is_err()
         );
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("sender-link");
+            std::os::unix::fs::symlink(dir.path().join("sender"), &link).unwrap();
+            assert!(
+                resolve_source_dir(&dir.path().join("sender"), link.to_str())
+                    .unwrap_err()
+                    .to_string()
+                    .contains("STARK_GC_SOURCE_DIR")
+            );
+        }
         runtime.maybe_receive(&g, &m).unwrap();
         runtime
             .store
             .verify(&g, &runtime.circuit, &m, m.commitment, m.statement.reject_hash, None)
             .unwrap();
         assert!(!runtime.store.tables_reclaimed(&m).unwrap());
+
+        // Disconnecting the source directory and restarting with only the private store
+        // keeps dispute evaluation working.
+        let invalid = bitvm_lib::stark_gc::sample_tape(&public, false);
+        let assignment = runtime.circuit.encode(&invalid, &public).unwrap();
+        let stacks = adapter::Operator::derive(Some("regtest"), &g, &master)
+            .unwrap()
+            .sign_frozen(Some("regtest"), &m, &public, &assignment)
+            .unwrap();
+        let mut params = admission_parameters(Network::Regtest);
+        params.graph_id = g.id();
+        params.operator_pubkey = g.operator();
+        params.gc_manifest = m.clone();
+        params.reveal_commitments = sender.reveal_commitments(&g, &runtime.circuit, &m).unwrap();
+        fs::remove_dir_all(&sender.root).unwrap();
+        let restarted = StarkRuntime {
+            circuit: Circuit::from_local_tape(&tape).unwrap(),
+            store: GcArtifactStore::new(dir.path().join("receiver"), limits()).unwrap(),
+            source_dir: None,
+        };
+        restarted
+            .verify_graph(&params, Some(&stacks))
+            .unwrap()
+            .expect("private artifact copy must evaluate disputes after source disconnect");
 
         // After table reclamation, reveal_commitments validates retained manifest.json + wots.bin.
         let retention = Retention {

@@ -881,10 +881,16 @@ async fn disprove(deps: &JobDeps, graph: &BitvmGcGraph, complete: Txid) -> Resul
     if !tx_confirmed(btc, &complete).await? {
         return after_blocks(deps, "Complete disconnected", 1);
     }
-    if let Some(step) =
-        settled_by(deps, &spend_of(btc, &complete, d.vout.into()).await?, "Complete:D")
-    {
-        return step;
+    match spend_of(btc, &complete, d.vout.into()).await? {
+        Spend::Unspent => {}
+        Spend::Confirmed(by) => {
+            let mut plan = GraphPlan::noted(format!("Complete:D already spent by {by}"));
+            plan.state.observed_d_spent = Some(true);
+            return Step::done(plan);
+        }
+        Spend::Pending(by) => {
+            return after_blocks(deps, format!("Complete:D spent by unconfirmed {by}"), 1);
+        }
     }
     let id = graph.parameters.graph_id;
     // D is unspent again after a reorg or a mempool eviction. A Disprove built earlier stays
@@ -898,16 +904,16 @@ async fn disprove(deps: &JobDeps, graph: &BitvmGcGraph, complete: Txid) -> Resul
             return broadcast_pending(deps, "Disprove");
         }
     }
-    let mut reveals = Vec::with_capacity(p.reveals.len());
-    for t in &p.reveals {
-        let id = t.unsigned().compute_txid();
-        reveals.push(btc.get_tx(&id).await?.context("confirmed Reveal unavailable")?);
-    }
-    let stacks = p.reveal_stacks(&reveals)?;
+    let reveal_zero_template = p.reveals.first().context("graph has no Reveal transactions")?;
+    let reveal_zero_id = reveal_zero_template.unsigned().compute_txid();
+    let reveal_zero =
+        btc.get_tx(&reveal_zero_id).await?.context("confirmed Reveal 0 unavailable")?;
+    let mut stacks = p.reveal_tx_stacks(0, &reveal_zero)?;
+    let reveal_zero_shard = stacks.first().context("Reveal 0 has no shards")?;
     // Leaf 2 needs only Reveal 0, CommitPubin and the ACKs. Decide it first and
-    // on its own, so that no GC evaluation failure (reclaimed or corrupt tables,
-    // a busy job slot, an Operator-forced error) can keep a mismatch from D.
-    let public = match public_inputs(btc, graph, &stacks[0]).await {
+    // on its own, so neither missing/unparsable non-zero Reveals nor GC
+    // evaluation failures can keep a public-input mismatch from spending D.
+    let public = match public_inputs(btc, graph, reveal_zero_shard).await {
         Ok(public) => public,
         Err(error) => {
             alert("public_evidence_failed");
@@ -916,8 +922,16 @@ async fn disprove(deps: &JobDeps, graph: &BitvmGcGraph, complete: Txid) -> Resul
         }
     };
     let (label, evidence) = if let PublicInputs::Mismatch { acks, guest } = &public {
-        (None, Evidence::PublicMismatch { acks, guest, reveal_zero: &reveals[0] })
+        (None, Evidence::PublicMismatch { acks, guest, reveal_zero: &reveal_zero })
     } else {
+        for (index, t) in p.reveals.iter().enumerate().skip(1) {
+            let txid = t.unsigned().compute_txid();
+            let tx = btc
+                .get_tx(&txid)
+                .await?
+                .with_context(|| format!("confirmed Reveal {index} ({txid}) unavailable"))?;
+            stacks.extend(p.reveal_tx_stacks(index, &tx)?);
+        }
         let rt = StarkRuntime::get()?;
         match rt.verify_async(graph.parameters.clone(), stacks).await {
             Ok(Some(label)) => (Some(label), Evidence::Reject(label)),
@@ -1236,8 +1250,16 @@ async fn prover_assert(deps: &JobDeps, graph: BitvmGcGraph) -> Result<Step> {
     if matches!(presence, Presence::Mempool) {
         bump_stuck(btc, &mut bumper, &complete, p.complete.input_amount()).await;
     }
-    if let Some(step) = present(deps, &presence, "Complete") {
-        return step;
+    match presence {
+        Presence::Absent => {}
+        Presence::Confirmed => {
+            let mut plan = GraphPlan::noted("Complete is confirmed");
+            plan.state.observed_assert_complete = Some(true);
+            return Step::done(plan);
+        }
+        Presence::Mempool => {
+            return after_blocks(deps, "Complete is in the mempool", 1);
+        }
     }
     // Funding starts the AssertTimeout clock and delaying it carries no penalty, so it
     // is built here but broadcast only once the proof is checked, frozen and signed.
@@ -1260,14 +1282,22 @@ async fn prover_assert(deps: &JobDeps, graph: BitvmGcGraph) -> Result<Step> {
         }
         Presence::Confirmed => {
             let gate = p.timeout.unsigned().input[0].previous_output;
-            if let Some(step) = settled_by(
-                deps,
-                &spend_of(btc, &funding, gate.vout.into()).await?,
-                "completion gate",
-            ) {
-                return step;
+            match spend_of(btc, &funding, gate.vout.into()).await? {
+                Spend::Unspent => None,
+                Spend::Confirmed(by) => {
+                    let mut plan =
+                        GraphPlan::noted(format!("completion gate already spent by {by}"));
+                    plan.state.observed_assert_complete = Some(true);
+                    return Step::done(plan);
+                }
+                Spend::Pending(by) => {
+                    return after_blocks(
+                        deps,
+                        format!("completion gate spent by unconfirmed {by}"),
+                        1,
+                    );
+                }
             }
-            None
         }
     };
     let signing = signing_context(deps, &graph)?;
@@ -1358,6 +1388,7 @@ async fn prover_assert(deps: &JobDeps, graph: BitvmGcGraph) -> Result<Step> {
         return broadcast_pending(deps, "Funding");
     }
     // Each shard checks the Operator's own key, so a Reveal needs no committee signature.
+    let mut missing_reveals = Vec::with_capacity(missing.len());
     for t in &p.reveals {
         let tx = t.unsigned();
         if !missing.contains(&tx.compute_txid()) {
@@ -1373,13 +1404,31 @@ async fn prover_assert(deps: &JobDeps, graph: BitvmGcGraph) -> Result<Step> {
             })
             .collect::<Result<Vec<_>>>()?;
         let reveal = t.finalize(&t.sign(&key)?, &stacks)?;
-        broadcast_bumped(btc, &mut bumper, &reveal, t.input_amount()).await?;
+        missing_reveals.push((reveal, t.input_amount()));
     }
-    for t in pending {
-        bump_stuck(btc, &mut bumper, &t.unsigned().compute_txid(), t.input_amount()).await;
+    let pending_reveals: Vec<(Txid, Amount)> =
+        pending.into_iter().map(|t| (t.unsigned().compute_txid(), t.input_amount())).collect();
+    let batch =
+        broadcast_reveal_batch(btc, &mut bumper, id, &missing_reveals, &pending_reveals).await;
+    if batch.broadcast > 0 {
+        info!(
+            graph_id = %id,
+            broadcast = batch.broadcast,
+            failed = batch.failed.len(),
+            "Reveal batch broadcast"
+        );
     }
-    if !missing.is_empty() {
-        info!(graph_id=%id,"Reveal batch broadcast");
+    if !batch.failed.is_empty() {
+        let summary = batch
+            .failed
+            .iter()
+            .map(|(txid, error)| format!("{txid}: {error:#}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Step::retry(
+            format!("{} Reveal broadcast(s) failed: {summary}", batch.failed.len()),
+            block_secs(deps).min(30).max(1),
+        );
     }
     if confirmed.len() != outpoints.len()
         || !tx_confirmed(btc, &graph.watchtower_challenge_init.tx().compute_txid()).await?
@@ -1395,6 +1444,43 @@ async fn prover_assert(deps: &JobDeps, graph: BitvmGcGraph) -> Result<Step> {
     broadcast_bumped(btc, &mut bumper, &tx, p.complete.input_amount()).await?;
     info!(graph_id=%id,"Complete broadcast");
     broadcast_pending(deps, "Complete")
+}
+
+struct RevealBatchOutcome {
+    broadcast: usize,
+    failed: Vec<(Txid, anyhow::Error)>,
+}
+
+/// Broadcast every missing Reveal and bump pending Reveals without letting a
+/// single Reveal broadcast failure block the rest of the batch.
+async fn broadcast_reveal_batch(
+    btc: &client::btc_chain::BTCClient,
+    bumper: &mut Option<AnchorBumper>,
+    graph_id: Uuid,
+    missing_reveals: &[(bitcoin::Transaction, Amount)],
+    pending_reveals: &[(Txid, Amount)],
+) -> RevealBatchOutcome {
+    let mut broadcast = 0;
+    let mut failed = Vec::new();
+    for (reveal, input_amount) in missing_reveals {
+        let txid = reveal.compute_txid();
+        match broadcast_bumped(btc, bumper, reveal, *input_amount).await {
+            Ok(()) => broadcast += 1,
+            Err(error) => {
+                warn!(
+                    graph_id = %graph_id,
+                    %txid,
+                    %error,
+                    "Reveal broadcast failed; continuing with remaining Reveals and fee bumps"
+                );
+                failed.push((txid, error));
+            }
+        }
+    }
+    for (txid, input_amount) in pending_reveals {
+        bump_stuck(btc, bumper, txid, *input_amount).await;
+    }
+    RevealBatchOutcome { broadcast, failed }
 }
 
 async fn take1(deps: &JobDeps, row: &Graph, mut graph: BitvmGcGraph) -> Result<Step> {
@@ -1737,6 +1823,8 @@ async fn finish_unhappy(deps: &JobDeps, graph: &BitvmGcGraph) -> Result<Step> {
 
 #[cfg(test)]
 mod disprove_settlement_tests;
+#[cfg(test)]
+mod stark_remediation_tests;
 
 /// A challenge succeeded on Bitcoin: `finishWithdrawDisproved`.
 async fn finish_disproved(
