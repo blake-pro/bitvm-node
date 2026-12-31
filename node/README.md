@@ -43,9 +43,9 @@ or fetch the finalized graph later, validate it, and challenge an eligible
 kickoff or disprove an invalid assertion. Challengers can use the public P2P
 connection and graph-fetch quotas without registering on GOAT.
 
-The Committee (including the Relayer) rebuilds transactions from the signed
-graph parameters, including the first Reveal shard's public keys and the
-remaining Taproot roots. It checks chain bindings, transaction policy and
+The Committee (including the Relayer) and Watchtower rebuild transactions from
+the signed graph parameters, including the first Reveal shard's public keys and
+the remaining Taproot roots. They check chain bindings, transaction policy and
 signatures without a circuit tape, GC directory or artifact source.
 Endorsements do not guarantee that artifacts are available or that the
 circuit was garbled correctly. Both checks are deferred to phase two.

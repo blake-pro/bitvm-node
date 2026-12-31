@@ -56,7 +56,7 @@ EOF
   if [[ "$role" == operator_0 ]]; then
     echo "STARK_GC_DIR=$STARK_GC_DIR"
     echo "STARK_CIRCUIT_TAPE=$STARK_CIRCUIT_TAPE"
-  elif [[ "$role" != committee_* ]]; then
+  elif [[ "$role" == challenger_* ]]; then
     echo "STARK_GC_DIR=$NODES_DIR/$role/stark-gc"
     echo "STARK_GC_SOURCE_DIR=$STARK_GC_DIR"
     echo "STARK_CIRCUIT_TAPE=$STARK_CIRCUIT_TAPE"

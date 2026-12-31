@@ -61,7 +61,7 @@ start_one() {
   ( cd "$NODES_DIR/$role"
     if [[ $role != operator_0 ]]; then unset STARK_OPERATOR_PROOF_DIR; fi
     unset STARK_GC_DIR STARK_GC_SOURCE_DIR
-    if [[ $role == committee_* ]]; then unset STARK_CIRCUIT_TAPE; fi
+    if [[ $role == committee_* || $role == watchtower_* ]]; then unset STARK_CIRCUIT_TAPE; fi
     if [[ -f "$RUN_DIR/overrides/$role.env" ]]; then set -a; source "$RUN_DIR/overrides/$role.env"; set +a; fi
     # shellcheck disable=SC2086
     nohup "$NODE_BIN" \

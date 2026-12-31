@@ -360,8 +360,9 @@ async fn validate_finalized_artifacts(
     goat_client: &GOATClient,
     params: &BitvmGcGraphParameters,
 ) -> Result<()> {
-    // Committee endorsements cover the transaction graph, not GC availability or correctness.
-    if *actor == Actor::Committee {
+    // Only Operator and Challenger garble or evaluate GC artifacts;
+    // Committee, Watchtower and Publisher verify only the transaction graph.
+    if !matches!(actor, Actor::Operator | Actor::Challenger | Actor::All) {
         return Ok(());
     }
     let rt = crate::gc_artifact_store::StarkRuntime::get()?;
@@ -574,14 +575,18 @@ mod admission_tests {
     }
 
     #[tokio::test]
-    async fn committee_sync_needs_no_gc_runtime() {
+    async fn committee_and_watchtower_sync_need_no_gc_runtime() {
         if crate::env::rerun_on_regtest() {
             return;
         }
         let (goat, _) = GOATClient::new_mock_client();
         let params = admission_parameters(get_network());
-        validate_finalized_artifacts(&Actor::Committee, &goat, &params).await.unwrap();
-        assert!(validate_finalized_artifacts(&Actor::Challenger, &goat, &params).await.is_err());
+        for actor in [Actor::Committee, Actor::Watchtower, Actor::Publisher] {
+            validate_finalized_artifacts(&actor, &goat, &params).await.unwrap();
+        }
+        for actor in [Actor::Operator, Actor::Challenger] {
+            assert!(validate_finalized_artifacts(&actor, &goat, &params).await.is_err());
+        }
     }
 
     #[tokio::test]
@@ -616,6 +621,10 @@ mod admission_tests {
                     .await
                     .err()
                     .unwrap(),
+                validate_finalized_graph(&Actor::Watchtower, &btc, &goat, &bad, &[], &[])
+                    .await
+                    .err()
+                    .unwrap(),
             ] {
                 assert!(
                     matches!(classify_failure(&error), FailureClass::Permanent(_)),
@@ -630,6 +639,10 @@ mod admission_tests {
         for error in [
             validate_init_graph(&db, &btc, &goat, &next).await.err().unwrap(),
             validate_finalized_graph(&Actor::Committee, &btc, &goat, &next, &[], &[])
+                .await
+                .err()
+                .unwrap(),
+            validate_finalized_graph(&Actor::Watchtower, &btc, &goat, &next, &[], &[])
                 .await
                 .err()
                 .unwrap(),
