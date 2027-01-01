@@ -10,7 +10,10 @@ source "$(cd "$(dirname "$0")" && pwd)/scripts/localnet.env"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_ROOT/target}"
 export SQLX_OFFLINE=true
 cd "$REPO_ROOT"
-source scripts/stark-env.sh
+if [[ "${ZKM_SKIP_PROGRAM_BUILD:-}" == true ]]; then
+  echo "STARK builds require fresh guests" >&2
+  exit 1
+fi
 echo "building in $REPO_ROOT (target $CARGO_TARGET_DIR, features ${NODE_FEATURES:-rpc-debug-endpoints})"
 exec nice -n "${BUILD_NICE:-15}" cargo build --release -j "${BUILD_JOBS:-8}" -p bitvm-noded \
   --features "${NODE_FEATURES:-rpc-debug-endpoints}" --bins

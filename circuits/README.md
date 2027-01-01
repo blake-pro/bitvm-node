@@ -31,9 +31,9 @@ Watchtower challenge set is known.
 
 Run from the repository root. Set `BITCOIN_NETWORK` to `mainnet`, `testnet4`,
 `signet`, or `regtest` before building. The Header-chain guest embeds this network.
-Use the same name in the node and Proof Builder configuration. Build the
-Commit-chain binary first so its ProgramId can be pinned in the Watchtower and
-Operator guests.
+Use the same name in the node and Proof Builder configuration. Watchtower and
+Operator both pin the Commit guest's ProgramId through
+[`ROOT_COMMIT_PROGRAM_ID`](crates/bitcoin-light-client-circuit/src/lib.rs).
 
 When switching networks, rebuild the proof bundle and regenerate the Publisher
 manifest. The State-chain, Watchtower, and Operator guests also depend on
@@ -44,8 +44,7 @@ source ~/.zkm-toolchain/env
 export BITCOIN_NETWORK=testnet4
 # Phase 1 PoC only. Recursive key admission has not been independently validated.
 export VERIFY_VK=false
-source scripts/stark-env.sh
-cargo build -r --locked -p header-chain-proof -p state-chain-proof \
+cargo build -r --locked -p commit-chain-proof -p header-chain-proof -p state-chain-proof \
   -p watchtower-proof -p operator-proof -p proof-builder-rpc
 cargo run -r -p operator-proof --bin operator-proof -- --help
 ```
@@ -96,10 +95,11 @@ It contains the verifier tape and private input values for the GC adapter.
 The pending graph and node migrations are required before settlement testing.
 This prototype uses Ziren's dummy VK map. It is unsuitable for production.
 
-The Commit chain requires a genesis replay when its ProgramId changes. The
-publisher must authorize the new ProgramIds and commit the corresponding
-Header and State history and checkpoint roots. `BITVM_COMPRESSED_COMMIT_PROGRAM_ID`
-must come from the Commit guest packaged with the deployment.
+Run `ZKM_PROVER=cpu target/release/commit-chain-proof --print-program-id` to
+inspect the Commit guest's ProgramId. When it changes, update
+`ROOT_COMMIT_PROGRAM_ID`, rebuild the bundle and replay the Commit chain from
+genesis. The publisher must authorize the new ProgramIds and commit the
+corresponding Header and State history and checkpoint roots.
 
 Program changes and proof-system upgrades can change verification keys. Nodes
 and proof workers must agree on the programs, network, and verification keys

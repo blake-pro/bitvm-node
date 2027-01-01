@@ -12,6 +12,7 @@ use alloy_primitives::Address;
 use anyhow::Context;
 use api::metrics_service::ApiMetricsState;
 use api::{AuthorizationChain, AuthorizationChains};
+use bitcoin_light_client_circuit::ROOT_COMMIT_PROGRAM_ID;
 use clap::Parser;
 use client::goat_chain::{GOATClient, GoatInitConfig, GoatNetwork};
 use commit_chain_proof::CommitChainProofBuilder;
@@ -296,7 +297,7 @@ async fn start_fleet_worker(
         .iter()
         .map(|(name, elf)| (*name, fleet::sha256_hex(elf)))
         .collect();
-    programs.check_embedded(&env.app_id, &embedded, env!("BITVM_COMPRESSED_COMMIT_PROGRAM_ID"))?;
+    programs.check_embedded(&env.app_id, &embedded, &hex::encode(ROOT_COMMIT_PROGRAM_ID))?;
     if std::env::var("ZKM_PROVER").is_ok() {
         warn!("ZKM_PROVER is ignored: Fleet supplies this worker's GPU server");
     }
@@ -348,7 +349,7 @@ async fn programs_file() -> anyhow::Result<ProgramsFile> {
             );
             if name == "commit-chain" {
                 anyhow::ensure!(
-                    program.program_id == env!("BITVM_COMPRESSED_COMMIT_PROGRAM_ID"),
+                    program.program_id == hex::encode(ROOT_COMMIT_PROGRAM_ID),
                     "the Commit ProgramId embedded in the challenge guests is stale"
                 );
             }
@@ -489,6 +490,12 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn root_commit_program_id_matches_embedded_guest() {
+        let builder = CommitChainProofBuilder::with_client(Arc::new(ProverClient::cpu()));
+        assert_eq!(builder.program_id().unwrap(), ROOT_COMMIT_PROGRAM_ID);
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn shutdown_returns_when_a_proof_is_stuck() {

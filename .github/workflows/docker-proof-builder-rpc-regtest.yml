@@ -43,7 +43,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libclang-18-dev
 
       - name: Build binarys
-        run: export BITCOIN_NETWORK=regtest && source ~/.zkm-toolchain/env && source scripts/stark-env.sh && cd proof-builder-rpc && cargo build --locked --release
+        run: export BITCOIN_NETWORK=regtest && source ~/.zkm-toolchain/env && cd proof-builder-rpc && cargo build --locked --release
 
       - name: Extract version from Cargo.toml
         id: version

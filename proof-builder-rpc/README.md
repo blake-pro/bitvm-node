@@ -17,7 +17,6 @@ Run from the repository root:
 ```bash
 source ~/.zkm-toolchain/env
 export BITCOIN_NETWORK=testnet4 VERIFY_VK=false  # Phase 1 PoC only
-source scripts/stark-env.sh
 cargo build -r --locked -p proof-builder-rpc
 target/release/proof-builder-rpc --print-programs > target/programs.json
 target/release/proof-builder-rpc --print-publisher-manifest > target/publisher.json

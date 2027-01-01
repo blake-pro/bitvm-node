@@ -37,20 +37,9 @@ pub const VK_HASH_SIZE: usize = 66;
 pub const TOTAL_WORK_SIZE: usize = 32;
 pub const CONSENSUS_BLOCK_HEIGHT_SIZE: usize = 4;
 
-/// Bind the Commit guest independently of the proof supplied by the Operator.
-fn root_commit_program_id() -> verifier::ProgramId {
-    let mut id = [0; 32];
-    #[cfg(target_os = "zkvm")]
-    let pinned = env!(
-        "BITVM_COMPRESSED_COMMIT_PROGRAM_ID",
-        "build the Commit guest and export its ProgramId first"
-    );
-    #[cfg(not(target_os = "zkvm"))]
-    let pinned =
-        std::env::var("BITVM_COMPRESSED_COMMIT_PROGRAM_ID").expect("missing Commit ProgramId");
-    hex::decode_to_slice(pinned, &mut id).expect("invalid Commit ProgramId");
-    id
-}
+/// STARK ProgramId of the Commit guest trusted by Watchtower and Operator.
+pub const ROOT_COMMIT_PROGRAM_ID: verifier::ProgramId =
+    alloy_primitives::hex!("fc93c98095951a0050f396e41c2ee91a75c020cd33e90a6797d7d4de5d59378b");
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchtowerPublicOutputs {
@@ -180,10 +169,7 @@ fn checked_history_root(
 
 /// Verifies that the latest Bitcoin commitment authorizes every supplied circuit proof.
 ///
-/// `root_commit_program_id` is the pinned anchor; it is the only identity here that does not
-/// come from the proofs being checked, so it is asserted before anything reads the
-/// Commit-chain output. See [`root_commit_program_id`].
-#[allow(clippy::too_many_arguments)]
+/// Check [`ROOT_COMMIT_PROGRAM_ID`] before trusting the IDs in the Commit-chain output.
 fn verify_commitment_authorization(
     commit_chain_output: &CommitChainCircuitOutput,
     header_chain_output: &BlockHeaderCircuitOutput,
@@ -191,11 +177,10 @@ fn verify_commitment_authorization(
     header_program_id: verifier::ProgramId,
     state_program_id: verifier::ProgramId,
     commit_program_id: verifier::ProgramId,
-    root_commit_program_id: verifier::ProgramId,
     sequencer_set_hash: [u8; 32],
 ) -> AuthorizedProgramIds {
     assert_eq!(
-        commit_program_id, root_commit_program_id,
+        commit_program_id, ROOT_COMMIT_PROGRAM_ID,
         "commit proof program id does not match the pinned root anchor"
     );
     let authorized = commit_chain_output.chain_state.authorized_program_ids;
@@ -330,7 +315,6 @@ pub fn watch_longest_chain(
             header_program_id,
             state_program_id,
             commit_program_id,
-            root_commit_program_id(),
             sequencer_set_hash,
         );
     } else {
@@ -500,7 +484,6 @@ pub fn propose_longest_chain(
                 header_program_id,
                 state_program_id,
                 commit_program_id,
-                root_commit_program_id(),
                 sequencer_set_hash,
             )
         } else {
