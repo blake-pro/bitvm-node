@@ -95,8 +95,9 @@ It contains the verifier tape and private input values for the GC adapter.
 The pending graph and node migrations are required before settlement testing.
 This prototype uses Ziren's dummy VK map. It is unsuitable for production.
 
-Run `ZKM_PROVER=cpu target/release/commit-chain-proof --print-program-id` to
-inspect the Commit guest's ProgramId. When it changes, update
+Use the Linux toolchain to build the Commit guest and run
+`ZKM_PROVER=cpu target/release/commit-chain-proof --print-program-id` on Linux.
+macOS builds can produce a different ProgramId. When the Linux ProgramId changes, update
 `ROOT_COMMIT_PROGRAM_ID`, rebuild the bundle and replay the Commit chain from
 genesis. The publisher must authorize the new ProgramIds and commit the
 corresponding Header and State history and checkpoint roots.

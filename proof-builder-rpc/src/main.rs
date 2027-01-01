@@ -492,6 +492,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "The canonical Commit guest is built on Linux")]
     fn root_commit_program_id_matches_embedded_guest() {
         let builder = CommitChainProofBuilder::with_client(Arc::new(ProverClient::cpu()));
         assert_eq!(builder.program_id().unwrap(), ROOT_COMMIT_PROGRAM_ID);

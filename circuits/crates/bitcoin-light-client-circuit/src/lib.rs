@@ -37,9 +37,9 @@ pub const VK_HASH_SIZE: usize = 66;
 pub const TOTAL_WORK_SIZE: usize = 32;
 pub const CONSENSUS_BLOCK_HEIGHT_SIZE: usize = 4;
 
-/// STARK ProgramId of the Commit guest trusted by Watchtower and Operator.
+/// STARK ProgramId of the Linux-built Commit guest trusted by Watchtower and Operator.
 pub const ROOT_COMMIT_PROGRAM_ID: verifier::ProgramId =
-    alloy_primitives::hex!("fc93c98095951a0050f396e41c2ee91a75c020cd33e90a6797d7d4de5d59378b");
+    alloy_primitives::hex!("ab39befd6f29b2ff54fd6327f7f665ad2eb302f9e7724f72a684dbe8e7d74eb4");
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchtowerPublicOutputs {
