@@ -61,7 +61,7 @@ the same pin. The double slash in `ProjectZKM//Ziren` gives Cargo a distinct
 patch source for the same repository. The host also uses `reth-prover-compat`
 to expose the binary SDK's prover components at the path Reth imports.
 
-Guest public values always use BLAKE3. The build ignores `ZKM_IMM_WRAP_VK`.
+Guest public values always use BLAKE3.
 To build from a sibling `Ziren` checkout containing the pinned commit, set
 these variables in a fresh shell. This preserves the Git source identity
 used by the guest builds.
